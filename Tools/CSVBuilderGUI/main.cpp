@@ -418,11 +418,16 @@ namespace
             return;
         }
         const std::size_t fullAfter = p.fullPlugins - p.compiledFull + p.dummiesUsed;
+        wchar_t room[64];
+        if (p.archiveBudget == static_cast<std::size_t>(-1))
+            swprintf(room, std::size(room), L"full list supplied in game");
+        else
+            swprintf(room, std::size(room), L"%zu characters", p.archiveBudget);
         wchar_t buf[512];
         swprintf(buf, std::size(buf),
             L"%zu active plugins (%zu full, %zu light)   \x2022   %zu compile into %zu dummy plugin(s)   \x2022   "
-            L"full slots: %zu \x2192 %zu of 254   \x2022   archive list room: %zu characters",
-            p.activePlugins, p.fullPlugins, p.lightPlugins, p.compiled, p.dummiesUsed, p.fullPlugins, fullAfter, p.archiveBudget);
+            L"full slots: %zu \x2192 %zu of 254   \x2022   archive list: %ls",
+            p.activePlugins, p.fullPlugins, p.lightPlugins, p.compiled, p.dummiesUsed, p.fullPlugins, fullAfter, room);
         SetText(IDC_SUMMARY, buf);
     }
 
@@ -511,6 +516,18 @@ namespace
             L"Compiled records get new FormIDs: start a new game after the first setup.";
         if (MessageBoxW(g_wnd, msg.c_str(), L"CSV Builder - Apply setup", MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
             return;
+        if (g_preview.ok && !g_preview.wouldLeave.empty()) {
+            std::wstring warn = L"These plugins are compiled now but would be switched back on by this setup:\n\n";
+            for (std::size_t i = 0; i < g_preview.wouldLeave.size() && i < 15; ++i)
+                warn += L"  \x2022 " + W(g_preview.wouldLeave[i]) + L"\n";
+            if (g_preview.wouldLeave.size() > 15)
+                warn += L"  \x2026 and " + std::to_wstring(g_preview.wouldLeave.size() - 15) + L" more\n";
+            warn += L"\nTheir records get their original FormIDs back: items from them in saves made with the current "
+                    L"setup will be lost. Continue only if you start a new game, or fix the cause first "
+                    L"(for example protect or remove the plugin that changed).\n\nContinue?";
+            if (MessageBoxW(g_wnd, warn.c_str(), L"CSV Builder - saves at risk", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES)
+                return;
+        }
         g_scanning = true;
         SaveSettings();
         SetBusy(true);

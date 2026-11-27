@@ -30,7 +30,7 @@ if command -v x86_64-w64-mingw32-g++-posix >/dev/null; then
   $MW -shared -I"$CORE" -o "$OUT/aSWMultiplexer.dll" "$CORE"/*.cpp -lz -lshell32 -lole32
   $MW -I"$CORE" -o "$OUT/Fallout4.exe" "$HERE/win_host.cpp"
   x86_64-w64-mingw32-windres "$GUI/app.rc" -O coff -o "$OUT/app.res"
-  GUI_CORE="autoroute compiler config csv csv_loader diagnostics identity loadorder log mapping scanner setup utils"
+  GUI_CORE="autoroute compiler config csv csv_loader diagnostics identity loadorder log mapping recorddefs scanner setup utils"
   $MW -mwindows -DUNICODE -D_UNICODE -I"$GUI" -I"$CORE" -o "$OUT/csvbuilder_gui.exe" \
       "$GUI"/main.cpp "$GUI"/builder.cpp "$GUI"/mo2.cpp "$GUI"/gui_globals.cpp \
       $(for f in $GUI_CORE; do echo "$CORE/$f.cpp"; done) "$OUT/app.res" \

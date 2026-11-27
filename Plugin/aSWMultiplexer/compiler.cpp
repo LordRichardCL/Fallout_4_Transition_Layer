@@ -2,6 +2,7 @@
 #include "compiler.hpp"
 
 #include "autoroute.hpp"
+#include "recorddefs.hpp"
 #include "config.hpp"
 #include "identity.h"
 #include "loadorder.hpp"
@@ -32,19 +33,12 @@ namespace
                (std::uint32_t(std::uint8_t(s[2])) << 16) | (std::uint32_t(std::uint8_t(s[3])) << 24);
     }
 
-    constexpr std::uint32_t kKYWD = fourcc("KYWD");
-    constexpr std::uint32_t kARMO = fourcc("ARMO");
-    constexpr std::uint32_t kWEAP = fourcc("WEAP");
-    constexpr std::uint32_t kLVLI = fourcc("LVLI");
-    constexpr std::uint32_t kXXXX = fourcc("XXXX");
-    constexpr std::uint32_t kEDID = fourcc("EDID");
 
-    // Top-level group order of Fallout4.esm for the types we write.
-    const std::uint32_t kGroupOrder[] = { kKYWD, kARMO, kWEAP, kLVLI };
 
     std::uint32_t rd32(const std::uint8_t* p) { std::uint32_t v; std::memcpy(&v, p, 4); return v; }
     std::uint16_t rd16(const std::uint8_t* p) { std::uint16_t v; std::memcpy(&v, p, 2); return v; }
     void wr32(std::uint8_t* p, std::uint32_t v) { std::memcpy(p, &v, 4); }
+    std::uint32_t S(const char* s) { return std::uint32_t(std::uint8_t(s[0])) | (std::uint32_t(std::uint8_t(s[1])) << 8) | (std::uint32_t(std::uint8_t(s[2])) << 16) | (std::uint32_t(std::uint8_t(s[3])) << 24); }
 
     struct Out
     {
@@ -56,231 +50,9 @@ namespace
         void sub(std::uint32_t sig, const void* p, std::size_t n) { u32(sig); u16(static_cast<std::uint16_t>(n)); bytes(p, n); }
     };
 
-    // ========================================================================
-    // Record definitions: where the FormIDs are.
-    //
-    // Ported from Multiplexer Renewed's RecordDefinitions (Fallout 4 1.10.163,
-    // form version 131), limited to the four record types this framework
-    // multiplexes. A subrecord that is not listed makes the plugin
-    // ineligible instead of being copied with unknown references.
-    // ========================================================================
-
-    enum class FK { NoRefs, FormId, FormIdArray, Struct, StructArray, ObjectTemplate, Reject };
-
-    struct FieldRule
-    {
-        FK kind = FK::NoRefs;
-        std::vector<std::uint16_t> offsets;
-        std::uint16_t stride = 0;
-        std::uint16_t requiredSize = 0;
-        const char* why = nullptr;   // for Reject
-    };
-
-    using RuleMap = std::unordered_map<std::uint32_t, FieldRule>;
-
-    FieldRule rule(FK kind) { FieldRule r; r.kind = kind; return r; }
-    FieldRule noRefs() { return rule(FK::NoRefs); }
-    FieldRule formId() { FieldRule r = rule(FK::FormId); r.requiredSize = 4; return r; }
-    FieldRule formIdArray() { return rule(FK::FormIdArray); }
-    FieldRule structAt(std::vector<std::uint16_t> o, std::uint16_t req = 0) { FieldRule r = rule(FK::Struct); r.offsets = std::move(o); r.requiredSize = req; return r; }
-    FieldRule structArray(std::uint16_t stride, std::vector<std::uint16_t> o) { FieldRule r = rule(FK::StructArray); r.stride = stride; r.offsets = std::move(o); return r; }
-    FieldRule reject(const char* why) { FieldRule r = rule(FK::Reject); r.why = why; return r; }
-
-    std::uint32_t S(const char* s) { return std::uint32_t(std::uint8_t(s[0])) | (std::uint32_t(std::uint8_t(s[1])) << 8) | (std::uint32_t(std::uint8_t(s[2])) << 16) | (std::uint32_t(std::uint8_t(s[3])) << 24); }
-
-    const RuleMap& CommonRules()
-    {
-        static const RuleMap rules = [] {
-            RuleMap c;
-            for (const char* m : { "EDID", "FULL", "DESC", "OBND", "XALG", "KSIZ", "MODL", "MOD2", "MOD3", "MOD4", "MOD5",
-                                   "DMDL", "ICON", "MICO", "ICO2", "MIC2", "MODT", "MO2T", "MO3T", "MO4T", "MO5T", "DMDT",
-                                   "MODC", "MO2C", "MO3C", "MO4C", "MO5C", "DMDC", "MODF", "MO2F", "MO3F", "MO4F", "MO5F",
-                                   "EFIT", "EAMT", "CITC", "DEST", "DSTA", "DSTF", "OBTE", "OBTF", "STOP", "FLTR", "ATTX",
-                                   "CIS1", "CIS2" })
-                c[S(m)] = noRefs();
-            for (const char* m : { "PTRN", "MODS", "MO2S", "MO3S", "MO4S", "MO5S", "DMDS", "YNAM", "ZNAM", "ETYP", "BIDS",
-                                   "BAMT", "EITM", "INRD", "FIMD", "EFID", "CUSD", "STCP" })
-                c[S(m)] = formId();
-            c[S("KWDA")] = formIdArray();
-            c[S("APPR")] = formIdArray();
-            c[S("DSTD")] = structAt({ 8, 12 }, 20);
-            c[S("DAMC")] = structArray(8, { 0 });
-            c[S("DAMA")] = structArray(8, { 0 });
-            c[S("PRPS")] = structArray(8, { 0 });
-            c[S("OBTS")] = rule(FK::ObjectTemplate);
-            c[S("VMAD")] = reject("has scripts (VMAD)");
-            c[S("CTDA")] = reject("has conditions (CTDA)");
-            return c;
-        }();
-        return rules;
-    }
-
-    const RuleMap& TypeRules(std::uint32_t type)
-    {
-        static const RuleMap weap = [] {
-            RuleMap r;
-            r[S("DNAM")] = structAt({ 0, 40, 44, 73, 77, 81, 85, 89, 93, 97, 101 });
-            r[S("MASE")] = noRefs();
-            r[S("CRDT")] = structAt({ 8 });
-            r[S("FNAM")] = structAt({ 29 });
-            r[S("INAM")] = formId();
-            r[S("WAMD")] = formId();
-            r[S("WZMD")] = formId();
-            r[S("CNAM")] = formId();
-            r[S("LNAM")] = formId();
-            r[S("NNAM")] = noRefs();
-            return r;
-        }();
-        static const RuleMap armo = [] {
-            RuleMap r;
-            r[S("MODL")] = formId();   // armature inside the INDX/MODL list
-            r[S("INDX")] = noRefs();
-            r[S("BOD2")] = noRefs();
-            r[S("RNAM")] = formId();
-            r[S("DATA")] = noRefs();
-            r[S("FNAM")] = noRefs();
-            r[S("TNAM")] = formId();
-            r[S("BMCT")] = noRefs();
-            return r;
-        }();
-        static const RuleMap kywd = [] {
-            RuleMap r;
-            r[S("CNAM")] = noRefs();
-            r[S("DNAM")] = noRefs();
-            r[S("TNAM")] = noRefs();
-            r[S("DATA")] = formId();
-            r[S("NNAM")] = noRefs();
-            return r;
-        }();
-        static const RuleMap lvli = [] {
-            RuleMap r;
-            r[S("LVLD")] = noRefs();
-            r[S("LVLM")] = noRefs();
-            r[S("LVLF")] = noRefs();
-            r[S("LLCT")] = noRefs();
-            r[S("LVLG")] = formId();
-            r[S("LVLO")] = structAt({ 4 }, 12);
-            r[S("COED")] = reject("has leveled-list owner data (COED)");
-            r[S("LLKC")] = structArray(8, { 0 });
-            r[S("LVSG")] = formId();
-            r[S("ONAM")] = noRefs();
-            return r;
-        }();
-        static const RuleMap none;
-        switch (type) {
-        case kWEAP: return weap;
-        case kARMO: return armo;
-        case kKYWD: return kywd;
-        case kLVLI: return lvli;
-        default:    return none;
-        }
-    }
-
-    // Object template (OBTS): keywords, includes (OMOD @0, 7 bytes each) and
-    // properties (24 bytes; a FormID at +12 for value types 4 and 6).
-    bool DecodeObjectTemplate(const std::uint8_t* d, std::size_t size, std::size_t base, std::vector<std::uint32_t>& slots)
-    {
-        if (size < 16)
-            return false;
-        const std::uint32_t includeCount = rd32(d);
-        const std::uint32_t propertyCount = rd32(d + 4);
-        const std::uint8_t keywordCount = d[15];
-        const std::uint64_t expected = 16ull + keywordCount * 4ull + 2 + includeCount * 7ull + propertyCount * 24ull;
-        if (expected != size)
-            return false;
-
-        std::size_t o = 16;
-        for (std::uint8_t k = 0; k < keywordCount; ++k, o += 4)
-            slots.push_back(static_cast<std::uint32_t>(base + o));
-        o += 2;
-        for (std::uint32_t k = 0; k < includeCount; ++k, o += 7)
-            slots.push_back(static_cast<std::uint32_t>(base + o));
-        for (std::uint32_t k = 0; k < propertyCount; ++k, o += 24) {
-            const std::uint8_t valueType = d[o];
-            if (valueType == 4 || valueType == 6)
-                slots.push_back(static_cast<std::uint32_t>(base + o + 12));
-        }
-        return true;
-    }
-
-    // Collect byte offsets (within the record data) of every FormID. Returns
-    // an empty string on success, otherwise why the record cannot be compiled.
     std::string CollectFormIDSlots(std::uint32_t type, const std::vector<std::uint8_t>& data, std::vector<std::uint32_t>& slots)
     {
-        const RuleMap& typeRules = TypeRules(type);
-        const RuleMap& common = CommonRules();
-
-        std::size_t offset = 0;
-        std::uint32_t pendingLarge = 0;
-        while (offset + 6 <= data.size()) {
-            const std::uint32_t sig = rd32(&data[offset]);
-            std::size_t size = rd16(&data[offset + 4]);
-            offset += 6;
-            if (pendingLarge) {
-                size = pendingLarge;
-                pendingLarge = 0;
-            }
-            if (offset + size > data.size())
-                return "truncated subrecord " + FourCCToString(sig);
-
-            const std::uint8_t* d = data.data() + offset;
-            const std::size_t base = offset;
-            offset += size;
-
-            if (sig == kXXXX) {
-                if (size >= 4)
-                    pendingLarge = rd32(d);
-                continue;
-            }
-
-            const FieldRule* rule = nullptr;
-            auto it = typeRules.find(sig);
-            if (it != typeRules.end())
-                rule = &it->second;
-            else if ((it = common.find(sig)) != common.end())
-                rule = &it->second;
-            if (!rule)
-                return "unknown subrecord " + FourCCToString(sig) + " in " + FourCCToString(type);
-
-            switch (rule->kind) {
-            case FK::NoRefs:
-                break;
-            case FK::Reject:
-                return rule->why;
-            case FK::FormId:
-                if (size != 4)
-                    return "unexpected size of " + FourCCToString(sig);
-                slots.push_back(static_cast<std::uint32_t>(base));
-                break;
-            case FK::FormIdArray:
-                if (size % 4)
-                    return "unexpected size of " + FourCCToString(sig);
-                for (std::size_t o = 0; o < size; o += 4)
-                    slots.push_back(static_cast<std::uint32_t>(base + o));
-                break;
-            case FK::Struct:
-                if (rule->requiredSize && size != rule->requiredSize)
-                    return "unexpected size of " + FourCCToString(sig);
-                for (std::uint16_t o : rule->offsets)
-                    if (o + 4u <= size)
-                        slots.push_back(static_cast<std::uint32_t>(base + o));
-                break;
-            case FK::StructArray:
-                if (!rule->stride || size % rule->stride)
-                    return "unexpected size of " + FourCCToString(sig);
-                for (std::size_t e = 0; e < size; e += rule->stride)
-                    for (std::uint16_t o : rule->offsets)
-                        slots.push_back(static_cast<std::uint32_t>(base + e + o));
-                break;
-            case FK::ObjectTemplate:
-                if (!DecodeObjectTemplate(d, size, base, slots))
-                    return "object template (OBTS) not decodable";
-                break;
-            }
-        }
-        if (offset != data.size())
-            return "trailing bytes after subrecords";
-        return {};
+        return recdefs::CollectFormIDSlots(type, data, slots);
     }
 
     std::string EditorID(const RawRecord& r)
@@ -342,7 +114,7 @@ namespace
             const std::uint32_t label = rd32(h + 8);
             const std::uint32_t gtype = rd32(h + 12);
             const std::streampos end = in.tellg() + std::streamoff(size - 24);
-            if (gtype != 0 || (label != kKYWD && label != kARMO && label != kWEAP && label != kLVLI)) {
+            if (gtype != 0 || !recdefs::IsSupportedType(label)) {
                 in.seekg(end);
                 continue;
             }
@@ -411,7 +183,7 @@ std::string CheckCompileEligibility(const ModuleDescriptor& m)
         std::string s = "contains ";
         for (std::size_t i = 0; i < m.otherGroups.size() && i < 4; ++i)
             s += (i ? "/" : "") + FourCCToString(m.otherGroups[i]);
-        return s + " records (only KYWD/ARMO/WEAP/LVLI can be compiled)";
+        return s + " records, which cannot be compiled yet";
     }
 
     std::vector<std::uint32_t> slots;
@@ -468,23 +240,9 @@ namespace
         std::set<Key> touchedKeys;           // record FormIDs (new + overrides)
     };
 
-    // Compiled dummies load at the end, keywords first and leveled lists
-    // last, because references mostly point LVLI -> WEAP/ARMO -> KYWD.
     int DummyOrder(const std::string& dummy)
     {
-        static const char* cats[] = { "Keywords", "Armor", "Weapons", "LeveledLists" };
-        const auto& slots = DummySlots();
-        for (int c = 0; c < 4; ++c) {
-            int n = 0;
-            for (const auto& d : slots) {
-                if (std::strcmp(d.category, cats[c]) != 0)
-                    continue;
-                if (iequals(dummy, d.name))
-                    return c * 100 + n;
-                ++n;
-            }
-        }
-        return 1000;
+        return DummyLoadRank(dummy);
     }
 
     std::uint32_t LocalOf(const LoadOrderEntry& owner, std::uint32_t id)
@@ -783,20 +541,46 @@ CompileResult CompileRoutedPlugins(SlotDescriptor& slot, const std::vector<CSVSl
             }
         }
 
-        // Archive list budget.
-        std::size_t needed = 0;
+        // A dummy must free a slot: it replaces its full source plugins with
+        // one full plugin, so fewer than two full sources gains nothing.
+        {
+            std::map<std::string, std::vector<Candidate*>> byDummy;
+            for (auto& c : cands)
+                if (c.routed)
+                    byDummy[to_lower(c.dummy)].push_back(&c);
+            for (auto& kv : byDummy) {
+                std::size_t full = 0;
+                for (Candidate* c : kv.second)
+                    full += c->module->isESL ? 0 : 1;
+                if (full < 2)
+                    for (Candidate* c : kv.second)
+                        changed |= unroute(*c, "on its own it would free no load-order slot "
+                                               "(one plugin would be replaced by one dummy plugin)");
+            }
+        }
+
+        // Archive list budget: characters, and archives per type.
+        auto isTexture = [](const std::string& a) { return to_lower(a).find(" - textures") != std::string::npos; };
+        std::size_t chars = 0, general = 0, textures = 0;
         for (const auto& c : cands)
             if (c.routed)
-                for (const auto& a : c.archives)
-                    needed += a.size() + 2;
-        if (needed > options.archiveBudget) {
-            for (auto it = cands.rbegin(); it != cands.rend() && needed > options.archiveBudget; ++it) {
-                if (!it->routed || it->archives.empty())
-                    continue;
-                for (const auto& a : it->archives)
-                    needed -= a.size() + 2;
-                changed |= unroute(*it, "its archives do not fit in the game's archive list (1,023 characters)");
+                for (const auto& a : c.archives) {
+                    chars += a.size() + 2;
+                    (isTexture(a) ? textures : general)++;
+                }
+        for (auto it = cands.rbegin(); it != cands.rend(); ++it) {
+            if (chars <= options.archiveBudget && general <= options.maxGeneralArchives && textures <= options.maxTextureArchives)
+                break;
+            if (!it->routed || it->archives.empty())
+                continue;
+            const bool tooLong = chars > options.archiveBudget;
+            for (const auto& a : it->archives) {
+                chars -= a.size() + 2;
+                (isTexture(a) ? textures : general)--;
             }
+            changed |= unroute(*it, tooLong ? "its archives do not fit in the game's archive list (1,023 characters)"
+                                            : "the game cannot load more archives through the list (256 per type) "
+                                              "without BSA Limit Expander");
         }
     }
 
@@ -996,9 +780,14 @@ CompileResult CompileRoutedPlugins(SlotDescriptor& slot, const std::vector<CSVSl
         file.u16(131);
         file.u16(0);
         file.bytes(hdr.b.data(), hdr.b.size());
-        for (std::uint32_t t : kGroupOrder)
-            if (groups.count(t))
-                WriteGroup(file, t, groups[t].b);
+        std::vector<std::uint32_t> order;
+        for (const auto& g : groups)
+            order.push_back(g.first);
+        std::sort(order.begin(), order.end(), [](std::uint32_t a, std::uint32_t b) {
+            return recdefs::GroupRank(a) < recdefs::GroupRank(b);
+        });
+        for (std::uint32_t t : order)
+            WriteGroup(file, t, groups[t].b);
 
         CompiledOutput out;
         out.dummy = dummy;

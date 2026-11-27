@@ -38,6 +38,12 @@ extern bool g_autoSetup;
 // bVerifySetupOnLaunch=1 (default): a completed setup is re-checked against
 // the mod list at each launch; 0 trusts the flag completely.
 extern bool g_verifySetup;
+// bCompileLightPlugins=0 (default): ESL / ESL-flagged plugins are not
+// compiled - they use no full load-order slot, so compiling them gains nothing.
+extern bool g_compileLightPlugins;
+// bExtendArchiveList=1 (default): the archive list may grow past the game's
+// 1,023-character limit; the plugin supplies the full list at runtime.
+extern bool g_extendArchiveList;
 
 // ------------------------------------------------------------
 // [Hooks] section

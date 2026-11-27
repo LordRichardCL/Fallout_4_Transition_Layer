@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -52,7 +53,18 @@ struct AutoRouteSummary
 
     // Every active plugin that was not routed, with the reason (for the CSV Builder).
     std::vector<std::pair<std::string, std::string>> kept;
+
+    // Main kind of content per plugin (lower-case name -> Weapons, Armor, ...).
+    std::map<std::string, std::string> categories;
 };
+
+// Previous setup's assignments (lower-case plugin -> dummy). A plugin that
+// was compiled before goes back into the same dummy so its compiled FormIDs
+// (FormMap.tsv) stay the same - saves depend on them.
+using DummyAssignments = std::map<std::string, std::string>;
+
+// Dummy plugins in the order they load once compiled (pool order).
+int DummyLoadRank(const std::string& dummy);
 
 // Fill 'slot.modules' and 'csvSlots' from the resolved load order
 // (GetLoadOrder() must have been built). Modules keep their scanned records,
@@ -63,5 +75,10 @@ struct AutoRouteSummary
 //     a dummy only has to be installed in Data (redirect mode: enabled);
 //   * plugins that only override records (e.g. leveled-list injections) are
 //     routed too, since compiling them frees their load-order slot.
+// compileMode packing: the dummies form one pool, filled in load-rank order
+// until a dummy's FormID space or master limit (254) is reached - usually a
+// single dummy holds everything, so every compiled full plugin frees a slot.
+// Light (ESL) plugins are left alone unless bCompileLightPlugins=1: they use
+// no full slot, so compiling them adds risk without benefit.
 AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots,
-                                  bool compileMode = false);
+                                  bool compileMode = false, const DummyAssignments* previous = nullptr);

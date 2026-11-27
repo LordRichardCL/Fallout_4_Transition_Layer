@@ -163,6 +163,65 @@ namespace
         return base.size() >= kArchiveListLimit ? 0 : kArchiveListLimit - base.size();
     }
 
+    bool IsTextureArchive(const std::string& a)
+    {
+        return to_lower(a).find(" - textures") != std::string::npos;
+    }
+
+    // Is an archive limit raiser installed that works with a long list? (Renewed's findings:
+    // BSA Limit Expander works; Daytripper 4's ExtendedArchiveLimit hangs with >256 of a type
+    // through the list and must be off.)
+    bool LimitRaiser(std::string* note = nullptr)
+    {
+        const fs::path plugins = fs::path("F4SE") / "Plugins";
+        const bool bsale = !ResolveDataPath(plugins / "BSALimitExpander.dll").empty();
+        bool dtLimit = false;
+        if (!ResolveDataPath(plugins / "Daytripper4.dll").empty()) {
+            dtLimit = true;   // on unless its settings say otherwise
+            for (const char* ini : { "Daytripper4.ini", "Daytripper4.toml", "Daytripper.ini" }) {
+                const std::string text = to_lower(ReadWholeFile(ResolveDataPath(plugins / ini)));
+                const auto k = text.find("extendedarchivelimit");
+                if (k == std::string::npos)
+                    continue;
+                const auto eq = text.find('=', k);
+                const auto nl = text.find('\n', k);
+                if (eq != std::string::npos && (nl == std::string::npos || eq < nl)) {
+                    const std::string v = trim(text.substr(eq + 1, nl == std::string::npos ? std::string::npos : nl - eq - 1));
+                    dtLimit = !(v.rfind("0", 0) == 0 || v.rfind("false", 0) == 0 || v.rfind("off", 0) == 0);
+                }
+            }
+        }
+        if (note)
+            *note = bsale ? (dtLimit ? "BSA Limit Expander + Daytripper ExtendedArchiveLimit (conflict)" : "BSA Limit Expander")
+                          : (dtLimit ? "Daytripper ExtendedArchiveLimit" : "none");
+        return bsale && !dtLimit;
+    }
+
+    CompileOptions OptionsFor(const std::string& base)
+    {
+        CompileOptions opt;
+        if (!g_extendArchiveList) {
+            opt.archiveBudget = BudgetFor(base);
+            return opt;
+        }
+        opt.archiveBudget = static_cast<std::size_t>(-1);
+        if (!LimitRaiser()) {
+            // The game's own 9 general + 9 texture archives also come through INI lists.
+            std::size_t general = 9, textures = 9;
+            for (const auto& a : Split(base, ','))
+                (IsTextureArchive(a) ? textures : general)++;
+            opt.maxGeneralArchives = general >= 255 ? 0 : 255 - general;
+            opt.maxTextureArchives = textures >= 255 ? 0 : 255 - textures;
+        }
+        return opt;
+    }
+
+    std::string OptionsSignature(const CompileOptions& o)
+    {
+        return std::to_string(o.archiveBudget) + "/" + std::to_string(o.maxGeneralArchives) + "/" +
+               std::to_string(o.maxTextureArchives);
+    }
+
     // ------------------------------------------------------------------
     // Dummies
     // ------------------------------------------------------------------
@@ -305,6 +364,12 @@ SetupState LoadSetupState()
     s.archiveKeyWasPresent = ReadIniValue(f, kSection, "ArchiveKeyWasPresent") == "1";
     for (const auto& d : s.installedDummies)
         s.dummyHashes[d] = ReadIniValue(f, "DummyHashes", d);
+    for (const auto& p : s.compiledPlugins) {
+        const std::string d = ReadIniValue(f, "Assignments", p);
+        if (!d.empty())
+            s.assignments[to_lower(p)] = d;
+    }
+    s.leftCompiledSet = Split(ReadIniValue(f, kSection, "LeftCompiledSet"), '|');
     return s;
 }
 
@@ -327,6 +392,13 @@ bool SaveSetupState(const SetupState& s)
     out += "AddedArchives=" + Join(s.addedArchives) + "\r\n";
     out += std::string("ArchiveRecorded=") + (s.archiveRecorded ? "1" : "0") + "\r\n";
     out += std::string("ArchiveKeyWasPresent=") + (s.archiveKeyWasPresent ? "1" : "0") + "\r\n";
+    out += "LeftCompiledSet=" + Join(s.leftCompiledSet) + "\r\n";
+    out += "\r\n[Assignments]\r\n";
+    for (const auto& p : s.compiledPlugins) {
+        auto it = s.assignments.find(to_lower(p));
+        if (it != s.assignments.end())
+            out += p + "=" + it->second + "\r\n";
+    }
     out += "\r\n[DummyHashes]\r\n";
     for (const auto& kv : s.dummyHashes)
         out += kv.first + "=" + kv.second + "\r\n";
@@ -355,7 +427,7 @@ SetupCheck CheckSetup(const SetupPaths& p, bool verify)
     src.forceActive = s.compiledPlugins;
     GetLoadOrder().Build(src);
     const std::string fp = ComputeCompileFingerprint() + "-" +
-                           std::to_string(BudgetFor(BaseArchiveList(p, s.addedArchives)));
+                           OptionsSignature(OptionsFor(BaseArchiveList(p, s.addedArchives)));
     if (fp != s.fingerprint) {
         c.need = SetupNeed::ModsChanged;
         return c;
@@ -453,15 +525,14 @@ SetupOutcome RunSetup(const SetupPaths& p, const std::string& method, const std:
     }
 
     const std::string archiveBase = BaseArchiveList(p, previous.addedArchives);
-    CompileOptions opt;
-    opt.archiveBudget = BudgetFor(archiveBase);
+    const CompileOptions opt = OptionsFor(archiveBase);
 
     // 2. Routing (+ CSV data) and compile.
     Identity_Initialize();
     SlotDescriptor slot;
     std::vector<CSVSlot> routes;
     if (g_autoRoute) {
-        o.routing = BuildAutoRouting(slot, routes, true);
+        o.routing = BuildAutoRouting(slot, routes, true, &previous.assignments);
     }
     else if (!load_csv_slots(g_csvPath, routes) || !load_slot_config(slot)) {
         o.error = "bAutoRoute=0 but the CSV / slot.cfg could not be read";
@@ -494,6 +565,28 @@ SetupOutcome RunSetup(const SetupPaths& p, const std::string& method, const std:
     s.timestamp = Now();
     s.toolVersion = toolVersion;
     s.compiledPlugins = o.compile.compiledPlugins;
+    for (const auto& pe : o.compile.plan)
+        if (pe.compiled)
+            s.assignments[to_lower(pe.plugin)] = pe.dummy;
+
+    // Plugins the previous setup compiled that stay now (still installed).
+    {
+        const std::set<std::string> now = LowerSet(o.compile.compiledPlugins);
+        std::map<std::string, std::string> reasons;
+        for (const auto& k : o.routing.kept)
+            reasons[to_lower(k.first)] = k.second;
+        for (const auto& pe : o.compile.plan)
+            reasons[to_lower(pe.plugin)] = pe.reason;
+        for (const auto& name : previous.compiledPlugins) {
+            if (now.count(to_lower(name)) || !GetLoadOrder().Find(name))
+                continue;   // still compiled, or uninstalled (its records are gone either way)
+            auto r = reasons.find(to_lower(name));
+            s.leftCompiledSet.push_back(name + ": " + (r != reasons.end() && !r->second.empty() ? r->second : "no longer routed"));
+        }
+        o.leftCompiledSet = s.leftCompiledSet;
+        for (const auto& l : s.leftCompiledSet)
+            logf("Setup WARNING: %s - left the compiled set; saves made with the previous setup lose its records.", l.c_str());
+    }
     s.installedDummies = usedDummies;
     s.addedArchives = o.compile.archives;
     s.archiveRecorded = previous.archiveRecorded;
@@ -547,11 +640,12 @@ SetupOutcome RunSetup(const SetupPaths& p, const std::string& method, const std:
     // 4. Fingerprint of the arrangement this setup was made for.
     src.forceActive = s.compiledPlugins;
     GetLoadOrder().Build(src);
-    s.fingerprint = ComputeCompileFingerprint() + "-" + std::to_string(BudgetFor(archiveBase));
+    s.fingerprint = ComputeCompileFingerprint() + "-" + OptionsSignature(opt);
     s.completed = installed;
     SaveSetupState(s);
 
     o.installed = installed;
+    o.fullArchiveList = SetupArchiveList(p);
     if (!installed) {
         o.error = failure;
         o.servedPluginsTxt = CompiledDir() / "plugins.txt";
@@ -564,9 +658,14 @@ SetupOutcome RunSetup(const SetupPaths& p, const std::string& method, const std:
     return o;
 }
 
-std::size_t SetupArchiveBudget(const SetupPaths& p)
+CompileOptions SetupCompileOptions(const SetupPaths& p)
 {
-    return BudgetFor(BaseArchiveList(p, LoadSetupState().addedArchives));
+    return OptionsFor(BaseArchiveList(p, LoadSetupState().addedArchives));
+}
+
+std::string SetupArchiveList(const SetupPaths& p)
+{
+    return EffectiveArchiveList(p);
 }
 
 // ============================================================================

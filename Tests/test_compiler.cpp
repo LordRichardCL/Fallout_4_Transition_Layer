@@ -40,6 +40,9 @@ static std::vector<uint8_t> lvlo(uint32_t id){ Buf x; x.u16(1); x.u16(0); x.u32(
 static std::vector<uint8_t> weapDnam(uint32_t ammo){ std::vector<uint8_t> d(132, 0); std::memcpy(d.data(), &ammo, 4); float f = 1.5f; std::memcpy(&d[4], &f, 4); return d; }
 static std::vector<uint8_t> obts(uint32_t kw, uint32_t omod){ Buf x; x.u32(1); x.u32(1); for (int i=0;i<7;i++) x.u8(0); x.u8(1); x.u32(kw); x.u16(0);
   x.u32(omod); x.u8(1); x.u8(0); x.u8(0); /*property*/ x.u8(4); for(int i=1;i<12;i++) x.u8(0); x.u32(0x00000300); x.u32(0); x.u32(0); return x.b; }
+static std::vector<uint8_t> ctda(uint16_t fn, uint32_t p1) { Buf x; x.u8(0); x.u8(0); x.u8(0); x.u8(0); x.u32(0x3F800000); x.u16(fn); x.u16(0); x.u32(p1); x.u32(0); x.u32(0); x.u32(0); x.u32(0); return x.b; }
+static std::vector<uint8_t> omodData(uint32_t attachKw, uint32_t parent, uint32_t propForm) { Buf x; x.u32(0); x.u32(1); x.u8(0); x.u8(0); x.u32(0x57454150); x.u8(0); x.u8(0);
+  x.u32(attachKw); x.u32(1); x.u32(parent); x.u32(0); /*property*/ x.u8(4); for (int i=1;i<12;i++) x.u8(0); x.u32(propForm); x.u32(0); x.u32(0); return x.b; }
 static uint32_t rd32(const uint8_t* p){ uint32_t v; std::memcpy(&v, p, 4); return v; }
 
 int main(int, char** argv) {
@@ -59,7 +62,10 @@ int main(int, char** argv) {
         grup("KYWD", rec("KYWD", 0, 0x01000800, sub("EDID", zstr("kwNew")))),
         grup("WEAP", rec("WEAP", 0, 0x01000801, cat({ sub("EDID", zstr("WeapNew")), sub("KSIZ", u32v({2})), sub("KWDA", u32v({0x01000800, 0x00000200})),
                        sub("DNAM", weapDnam(0x00000300)), sub("OBTE", u32v({1})), sub("OBTS", obts(0x01000800, 0x00000700)), sub("STOP", {}) }), true)),
-        grup("LVLI", rec("LVLI", 0, 0x100, cat({ sub("EDID", zstr("LL_Vanilla")), sub("LVLO", lvlo(0x01000801)) }))) });
+        grup("LVLI", rec("LVLI", 0, 0x100, cat({ sub("EDID", zstr("LL_Vanilla")), sub("LVLO", lvlo(0x01000801)) }))),
+        grup("COBJ", rec("COBJ", 0, 0x01000810, cat({ sub("EDID", zstr("CraftWeap")), sub("FVPA", u32v({0x00000300, 2})), sub("CTDA", ctda(560, 0x01000800)),
+                       sub("CNAM", u32v({0x01000801})), sub("BNAM", u32v({0x00000200})) }))),
+        grup("OMOD", rec("OMOD", 0, 0x01000811, cat({ sub("EDID", zstr("ModNew")), sub("DATA", omodData(0x01000800, 0x00000200, 0x01000801)) }))) });
   write(data / "WeapMod - Main.ba2", { {1,2,3} });
   write(data / "ArmorMod.esp", { tes4(0x200, fo4),
         grup("ARMO", rec("ARMO", 0, 0x01000801, cat({ sub("EDID", zstr("ArmorNew")), sub("INDX", {0,0}), sub("MODL", u32v({0x00000400})), sub("KSIZ", u32v({1})), sub("KWDA", u32v({0x00000200})) }))) });
@@ -79,7 +85,16 @@ int main(int, char** argv) {
   SlotDescriptor slot; std::vector<CSVSlot> routes;
   auto sum = BuildAutoRouting(slot, routes, true);
   CHECK(sum.activeDummies == 4);
+  bool lightKept = false; for (auto& k : sum.kept) if (k.first == "ArmorMod.esp" && k.second.find("light") != std::string::npos) lightKept = true;
+  CHECK(lightKept);   // ESL-flagged: not compiled by default
+  g_compileLightPlugins = true;
+  slot = SlotDescriptor(); routes.clear();
+  sum = BuildAutoRouting(slot, routes, true);
+  CHECK(routes.size() == 1 && routes[0].dummyPlugin == "Dummy_Keywords_01.esp");   // one pool, first dummy in load rank
   CompileOptions opt; opt.archiveBudget = 100;
+  { CompileOptions few = opt; few.maxGeneralArchives = 0; few.dryRun = true;   // engine's archive limit reached: the plugin with an archive stays
+    CompileResult rf = CompileRoutedPlugins(slot, routes, few);
+    for (auto& p : rf.plan) if (p.plugin == "WeapMod.esp") CHECK(!p.compiled && p.reason.find("256 per type") != std::string::npos); }
   CompileResult r = CompileRoutedPlugins(slot, routes, opt);
   CHECK(r.ok);
   std::map<std::string, CompilePlanEntry> plan; for (auto& p : r.plan) plan[p.plugin] = p;
@@ -91,14 +106,23 @@ int main(int, char** argv) {
   CHECK(!compiled("LvlMod.esp") && plan["LvlMod.esp"].reason.find("LateQuest.esp") != std::string::npos);
   for (auto& p : r.plan) std::cout << "  " << p.plugin << " -> " << p.dummy << " " << (p.compiled ? "COMPILED" : "stays: " + p.reason) << "\n";
   CHECK(r.archives.size() == 1 && r.archives[0] == "WeapMod - Main.ba2");
-  CHECK(r.outputs.size() == 3);
+  CHECK(r.outputs.size() == 1);
 
   // Read the compiled plugins back with the scanner.
   SetDataRoots({ CompiledDir() }); ResetScannerCaches();
-  ModuleDescriptor w; CHECK(scan_plugin_metadata("Dummy_Weapons_01.esp", w)); scan_plugin_records("Dummy_Weapons_01.esp", w);
+  ModuleDescriptor w; CHECK(scan_plugin_metadata("Dummy_Keywords_01.esp", w)); scan_plugin_records("Dummy_Keywords_01.esp", w);
   CHECK(w.masters.size() == 1 && w.masters[0] == "Fallout4.esm");
-  const RawRecord *kw = nullptr, *wp = nullptr, *ll = nullptr;
-  for (auto& rr : w.records) { if (rr.payload.editorName == "kwNew") kw = &rr; if (rr.payload.editorName == "WeapNew") wp = &rr; if (rr.payload.editorName == "LL_Vanilla") ll = &rr; }
+  const RawRecord *kw = nullptr, *wp = nullptr, *ll = nullptr, *co = nullptr, *om = nullptr, *ar = nullptr, *fo = nullptr;
+  for (auto& rr : w.records) { if (rr.payload.editorName == "kwNew") kw = &rr; if (rr.payload.editorName == "WeapNew") wp = &rr; if (rr.payload.editorName == "LL_Vanilla") ll = &rr;
+    if (rr.payload.editorName == "CraftWeap") co = &rr; if (rr.payload.editorName == "ModNew") om = &rr; if (rr.payload.editorName == "ArmorNew") ar = &rr; if (rr.payload.editorName == "Fold2") fo = &rr; }
+  auto subAt = [](const RawRecord* rr, uint32_t sig) -> const uint8_t* { size_t o = 0; const auto& d = rr->data;
+    while (o + 6 <= d.size()) { uint32_t s = rd32(&d[o]); uint16_t n; std::memcpy(&n, &d[o+4], 2); o += 6; if (s == sig) return &d[o]; o += n; } return nullptr; };
+  CHECK(co && rd32(subAt(co, 0x41445443 /*CTDA*/) + 12) == 0x01000800);   // condition parameter rewritten
+  CHECK(co && rd32(subAt(co, 0x4D414E43 /*CNAM*/)) == 0x01000801 && rd32(subAt(co, 0x41505646 /*FVPA*/)) == 0x00000300);
+  CHECK(om && rd32(subAt(om, 0x41544144 /*DATA*/) + 16) == 0x01000800 && rd32(subAt(om, 0x41544144) + 24) == 0x00000200);
+  CHECK(om && rd32(subAt(om, 0x41544144) + 32 + 12) == 0x01000801);       // property FormID
+  CHECK(ar && ar->payload.keywordFormIDs.size() == 1 && ar->payload.keywordFormIDs[0] == 0x00000200);
+  CHECK(fo && fo->fileFormID == 0x00000500);
   CHECK(kw && kw->fileFormID == 0x01000800 && kw->isOwned);
   CHECK(wp && wp->fileFormID == 0x01000801 && !wp->wasCompressed && wp->vcInfo == 0x1234);
   CHECK(wp && wp->payload.keywordFormIDs.size() == 2 && wp->payload.keywordFormIDs[0] == 0x01000800 && wp->payload.keywordFormIDs[1] == 0x00000200);
@@ -112,11 +136,6 @@ int main(int, char** argv) {
   }
   CHECK(ll && ll->fileFormID == 0x00000100 && !ll->isOwned && ll->payload.lvliEntries.size() == 1 && ll->payload.lvliEntries[0].formID == 0x01000801);
 
-  ModuleDescriptor a; CHECK(scan_plugin_metadata("Dummy_Armor_01.esp", a)); scan_plugin_records("Dummy_Armor_01.esp", a);
-  CHECK(a.records.size() == 1 && a.records[0].fileFormID == 0x01000800 && a.records[0].payload.keywordFormIDs[0] == 0x00000200);
-  ModuleDescriptor l; CHECK(scan_plugin_metadata("Dummy_LeveledLists_01.esp", l)); scan_plugin_records("Dummy_LeveledLists_01.esp", l);
-  CHECK(l.records.size() == 1 && l.records[0].fileFormID == 0x00000500 && l.records[0].payload.editorName == "Fold2");
-
   // Stable FormIDs: add a record to WeapMod, recompile: existing IDs unchanged, new one appended.
   SetDataRoots({}); ResetScannerCaches();
   std::string fp1 = ComputeCompileFingerprint();
@@ -128,9 +147,9 @@ int main(int, char** argv) {
   SlotDescriptor slot2; std::vector<CSVSlot> routes2; BuildAutoRouting(slot2, routes2, true);
   CompileResult r2 = CompileRoutedPlugins(slot2, routes2, opt);
   SetDataRoots({ CompiledDir() }); ResetScannerCaches();
-  ModuleDescriptor w2; scan_plugin_metadata("Dummy_Weapons_01.esp", w2); scan_plugin_records("Dummy_Weapons_01.esp", w2);
+  ModuleDescriptor w2; scan_plugin_metadata("Dummy_Keywords_01.esp", w2); scan_plugin_records("Dummy_Keywords_01.esp", w2);
   std::map<std::string, uint32_t> ids; for (auto& rr : w2.records) ids[rr.payload.editorName] = rr.fileFormID & 0xFFFFFF;
-  CHECK(ids["kwNew"] == 0x800); CHECK(ids["WeapNew"] == 0x801); CHECK(ids["kwFirst"] == 0x802);
+  CHECK(ids["kwNew"] == 0x800); CHECK(ids["WeapNew"] == 0x801); CHECK(ids["kwFirst"] == 0x805);
 
   std::cout << (failures ? "FAILURES: " : "ALL COMPILER TESTS PASSED ") << failures << "\n";
   return failures != 0;

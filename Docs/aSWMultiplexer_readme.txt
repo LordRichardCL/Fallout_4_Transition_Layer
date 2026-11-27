@@ -38,12 +38,47 @@ A setup:
     Fallout4Custom.ini so their assets still load;
   - records the result in setup_state.ini.
 
-Plugins that cannot be compiled exactly stay in your load order untouched,
-with the reason shown in the CSV Builder and Multiplexer_Status.txt (other
-record types than KYWD / ARMO / WEAP / LVLI, scripts, conditions, localized
-plugins, MCM configs or F4SE DLLs naming them, worldspace content, another
-plugin that stays uses them as a master, compiling would change which plugin
-wins a record, or their archives do not fit the archive list).
+📈 What can be compiled
+Record types (50, layouts ported from Multiplexer Renewed / xEdit):
+  Items:        WEAP AMMO OMOD ARMO ARMA OTFT MISC CMPO COBJ KEYM BOOK NOTE
+                ALCH INGR FLST INNR EQUP ZOOM AMDL
+  Lists:        LVLI LVLN LVSP KYWD
+  Effects:      MGEF ENCH SPEL DUAL AVIF
+  World/art:    STAT SCOL MSTT ACTI LIGH FLOR TREE CONT TXST MSWP MATO ARTO
+                PROJ EXPL IPCT IPDS DMGT
+  Other:        GLOB MESG SOUN KSSM LCRT TRNS EYES AORU LSCR
+Including object templates, object-mod data, crafting conditions (with
+xEdit's full condition-function table) and book data.
+
+A plugin stays in your load order untouched - with the reason shown in the
+CSV Builder and Multiplexer_Status.txt - when it:
+  - contains other record types (quests, NPCs, dialogue, cells, perks,
+    packages, scripts on records...), unknown subrecords or owner data;
+  - is localized, or named by an MCM config or an F4SE DLL;
+  - is a master of a plugin that stays;
+  - would change which plugin wins a record if compiled;
+  - is light (ESL): it uses no full slot (bCompileLightPlugins=1 to include);
+  - is the only full plugin for its dummy (nothing would be freed);
+  - would need more archives than the engine accepts (see below).
+
+📦 Packing
+All dummy plugins form one pool. Compiled plugins fill the first dummy until
+its 254-master or FormID limit is reached - usually one dummy holds
+everything, so N compiled plugins free N-1 slots. A plugin compiled before
+goes back into the same dummy, so its FormIDs never change.
+
+🗃 Archives
+Compiled plugins no longer load their own BA2s, so setup adds them to
+sResourceArchiveList2. The game only reads 1,023 characters of that line;
+the plugin supplies the rest at runtime (bExtendArchiveList=1, start the
+game through F4SE). Over 256 archives of one type need BSA Limit Expander;
+without it setup stops before the limit. If Multiplexer Renewed's
+MultiplexerArchiveLoader.dll is installed it is used instead.
+
+⚠ Running playthroughs: if a later setup has to switch a compiled plugin back
+on (for example a new patch uses it as a master), its records get their
+original FormIDs back and saves made before lose them. The CSV Builder asks
+first; the runtime records it in Multiplexer_Status.txt.
 
 🚩 Setup flag (setup_state.ini)
 Kept in Data\F4SE\Plugins\Multiplexer (MO2: the overwrite folder). It holds

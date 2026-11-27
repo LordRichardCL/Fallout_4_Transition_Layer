@@ -55,7 +55,8 @@ int main(int, char** argv) {
   write(data / "WeapMod.esp", { tes4(0, fo4), grup("WEAP", rec("WEAP", 0, 0x01000800, sub("EDID", zstr("WeapNew")))) });
   write(data / "WeapMod - Main.ba2", { {1} });
   write(data / "Quest.esp", { tes4(0, fo4), grup("QUST", rec("QUST", 0, 0x01000800, {})) });
-  const std::string originalTxt = "# This file is used by Fallout4 to keep track of your downloaded content.\r\n*WeapMod.esp\r\n*Quest.esp\r\n";
+  write(data / "LvlPatch.esp", { tes4(0, fo4), grup("LVLI", rec("LVLI", 0, 0x100, sub("EDID", zstr("LvlPatch")))) });
+  const std::string originalTxt = "# This file is used by Fallout4 to keep track of your downloaded content.\r\n*WeapMod.esp\r\n*Quest.esp\r\n*LvlPatch.esp\r\n";
   text(app / "plugins.txt", originalTxt);
   text(docs / "Fallout4.ini", "[Archive]\nsResourceArchiveList2=Fallout4 - Animations.ba2\n");
 
@@ -70,18 +71,19 @@ int main(int, char** argv) {
   // ---- 1. Runtime fallback: first launch performs the setup
   SetupOutcome o = RunSetup(p, "Runtime", "1.3.0");
   CHECK(o.ok && o.installed);
-  CHECK(o.compile.compiledPlugins.size() == 1 && o.compile.compiledPlugins[0] == "WeapMod.esp");
+  CHECK(o.compile.compiledPlugins.size() == 2 && o.compile.compiledPlugins[0] == "WeapMod.esp");
   CHECK(slurp(data / "Dummy_Weapons_01.esp").find("WeapNew") != std::string::npos);
   CHECK(fs::exists(data / "F4SE/Plugins/Multiplexer/Backup/Dummy_Weapons_01.esp"));
   CHECK(slurp(data / "F4SE/Plugins/Multiplexer/Backup/plugins.txt.original") == originalTxt);
   std::string txt = slurp(p.pluginsTxt);
   std::cout << txt;
-  CHECK(txt == "# This file is used by Fallout4 to keep track of your downloaded content.\r\nWeapMod.esp\r\n*Quest.esp\r\n*Dummy_Weapons_01.esp\r\n");
-  CHECK(slurp(p.loadorderTxt) == "WeapMod.esp\r\nQuest.esp\r\nDummy_Weapons_01.esp\r\n");
+  CHECK(txt == "# This file is used by Fallout4 to keep track of your downloaded content.\r\nWeapMod.esp\r\n*Quest.esp\r\nLvlPatch.esp\r\n*Dummy_Weapons_01.esp\r\n");
+  CHECK(slurp(p.loadorderTxt) == "WeapMod.esp\r\nQuest.esp\r\nLvlPatch.esp\r\nDummy_Weapons_01.esp\r\n");
   CHECK(ReadIniValue(p.customIni, "Archive", "sResourceArchiveList2") == "Fallout4 - Animations.ba2, WeapMod - Main.ba2");
-  CHECK(slurp(data / "F4SE/Plugins/Multiplexer/loadorder_mapped_filtered_clean.csv").find("\"Dummy_Weapons_01.esp\",\"1001\",\"Weapons\",\"WeapMod.esp\"") != std::string::npos);
+  CHECK(slurp(data / "F4SE/Plugins/Multiplexer/loadorder_mapped_filtered_clean.csv").find("\"Dummy_Weapons_01.esp\",\"1001\",\"Weapons\",\"WeapMod.esp, LvlPatch.esp\"") != std::string::npos);
   SetupState st = LoadSetupState();
   CHECK(st.completed && st.version == kSetupVersion && st.method == "Runtime" && !st.fingerprint.empty());
+  CHECK(st.assignments["weapmod.esp"] == "Dummy_Weapons_01.esp" && st.leftCompiledSet.empty());
 
   // ---- 2. Next launch: nothing to do
   CHECK(CheckSetup(p).need == SetupNeed::None);
@@ -100,7 +102,7 @@ int main(int, char** argv) {
   write(data / "Quest.esp", { tes4(0, fo4), grup("QUST", cat({ rec("QUST", 0, 0x01000800, {}), rec("QUST", 0, 0x01000801, {}) })) });
   CHECK(CheckSetup(p).need == SetupNeed::ModsChanged);
   o = RunSetup(p, "CSV Builder", "1.3.0");
-  CHECK(o.installed && o.compile.compiledPlugins.size() == 1);
+  CHECK(o.installed && o.compile.compiledPlugins.size() == 2);
   CHECK(LoadSetupState().method == "CSV Builder" && CheckSetup(p).need == SetupNeed::None);
 
   // ---- 5. A mod update with a newer setup version -> rebuild
@@ -114,8 +116,10 @@ int main(int, char** argv) {
   LoadProtectedPluginWhitelist();
   CHECK(CheckSetup(p).need == SetupNeed::ModsChanged);
   o = RunSetup(p, "Runtime", "1.3.0");
-  CHECK(o.installed && o.compile.compiledPlugins.empty());
-  CHECK(slurp(p.pluginsTxt) == "# This file is used by Fallout4 to keep track of your downloaded content.\r\n*WeapMod.esp\r\n*Quest.esp\r\nDummy_Weapons_01.esp\r\n");
+  CHECK(o.installed && o.compile.compiledPlugins.empty());   // LvlPatch alone would free no slot
+  CHECK(o.leftCompiledSet.size() == 2 && LoadSetupState().leftCompiledSet.size() == 2);
+  std::cout << "  left: " << o.leftCompiledSet[0] << " / " << o.leftCompiledSet[1] << "\n";
+  CHECK(slurp(p.pluginsTxt) == "# This file is used by Fallout4 to keep track of your downloaded content.\r\n*WeapMod.esp\r\n*Quest.esp\r\n*LvlPatch.esp\r\nDummy_Weapons_01.esp\r\n");
   CHECK(fs::file_size(data / "Dummy_Weapons_01.esp") == emptyDummySize);
   CHECK(!fs::exists(data / "F4SE/Plugins/Multiplexer/Backup/Dummy_Weapons_01.esp"));
   bool found = true; ReadIniValue(p.customIni, "Archive", "sResourceArchiveList2", &found);
@@ -124,11 +128,24 @@ int main(int, char** argv) {
   fs::remove(data / "F4SE/Plugins/Multiplexer/protected_plugins.json");
   LoadProtectedPluginWhitelist();
 
+  // ---- 6b. A long archive list is written in full (the plugin supplies it in game)
+  text(docs / "Fallout4Custom.ini", "[Archive]\nsResourceArchiveList2=" + std::string(1010, 'x') + "\n");
+  o = RunSetup(p, "Runtime", "1.3.0");
+  CHECK(o.installed && o.compile.compiledPlugins.size() == 2);
+  CHECK(o.fullArchiveList.size() > 1023 && o.fullArchiveList.find("WeapMod - Main.ba2") != std::string::npos);
+  g_extendArchiveList = false;   // without the runtime supply the list must fit
+  CHECK(CheckSetup(p).need == SetupNeed::ModsChanged);
+  o = RunSetup(p, "Runtime", "1.3.0");
+  bool weapStays = false; for (auto& pe : o.compile.plan) if (pe.plugin == "WeapMod.esp" && !pe.compiled) weapStays = pe.reason.find("1,023") != std::string::npos;
+  CHECK(weapStays);
+  g_extendArchiveList = true;
+  text(docs / "Fallout4Custom.ini", "");
+
   // ---- 7. Restore: everything back, and the runtime does not set up again by itself
   o = RunSetup(p, "CSV Builder", "1.3.0");
-  CHECK(o.installed && o.compile.compiledPlugins.size() == 1);
+  CHECK(o.installed && o.compile.compiledPlugins.size() == 2);
   CHECK(RestoreSetup(p).empty());
-  CHECK(slurp(p.pluginsTxt) == "# This file is used by Fallout4 to keep track of your downloaded content.\r\n*WeapMod.esp\r\n*Quest.esp\r\nDummy_Weapons_01.esp\r\n");
+  CHECK(slurp(p.pluginsTxt) == "# This file is used by Fallout4 to keep track of your downloaded content.\r\n*WeapMod.esp\r\n*Quest.esp\r\n*LvlPatch.esp\r\nDummy_Weapons_01.esp\r\n");
   CHECK(fs::file_size(data / "Dummy_Weapons_01.esp") == emptyDummySize);
   ReadIniValue(p.customIni, "Archive", "sResourceArchiveList2", &found);
   CHECK(!found);

@@ -4,6 +4,26 @@ aSWMultiplexer - Changelog
 1.3.0 - Launch-time compiler, CSV Builder GUI, Mod Organizer 2
 ---------------------------------------------------------------
 
+CAPACITY (recorddefs.cpp, archive list, packing)
+- 50 record types instead of 4: item, crafting, list, effect, world and art
+  types (WEAP AMMO OMOD ARMO ARMA OTFT MISC CMPO COBJ ... see readme), with
+  Renewed's layouts, object-mod DATA, object templates, book data and
+  crafting/effect conditions (xEdit condition-function table). Groups are
+  written in Fallout4.esm's canonical order.
+- Archive list past 1,023 characters (bExtendArchiveList=1): Renewed's
+  Archive Loader technique built in - the full list is handed to the game's
+  own setting when it opens its first BA2 and restored at GameDataReady.
+  Respects the engine's 256-archives-per-type limit unless BSA Limit
+  Expander is installed (and Daytripper's ExtendedArchiveLimit is off).
+  Defers to MultiplexerArchiveLoader.dll when present.
+- Pool packing: all dummies form one pool filled in load rank; previous
+  assignments are kept so FormIDs never move between dummies.
+- Light plugins are not compiled by default (bCompileLightPlugins).
+- A dummy is only used when it frees at least one full slot.
+- Plugins leaving the compiled set are recorded (LeftCompiledSet) and
+  reported; the CSV Builder asks before such an Apply.
+
+
 TWO SETUP WORKFLOWS + PERSISTENT, VERSIONED SETUP FLAG (setup.cpp)
 - CSV Builder (preferred): "Apply setup" writes the CSV data, installs the
   compiled Dummy plugins (MO2: into overwrite), updates plugins.txt and

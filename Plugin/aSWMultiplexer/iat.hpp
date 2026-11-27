@@ -46,5 +46,22 @@ bool FileRedirectsInstalled();
 // The value appended to sResourceArchiveList2 (", a.ba2, b.ba2"), exposed for tests.
 std::string ArchiveListSuffix();
 
+// ----------------------------------------------------------------------------
+// Full archive list (port of Multiplexer Renewed's Archive Loader)
+//
+// The game reads sResourceArchiveList2 into a 1,024-byte buffer and keeps only
+// 1,023 characters. When a setup's list is longer, the plugin watches the
+// game's INI read, and when the game opens its first BA2 (every INI read is
+// over) it finds the game's own setting - a pointer to exactly the text the
+// game received, with the setting's name beside it - and points it at the
+// full list; the game's own code then registers every archive. At game data
+// ready the original value is put back. No game addresses. Nothing is changed
+// unless the setting is identified with certainty. Defers to Renewed's
+// MultiplexerArchiveLoader.dll when that is loaded.
+// ----------------------------------------------------------------------------
+bool InstallArchiveListSupply(const std::string& fullList, std::string& error);
+void RestoreArchiveListSetting();          // call at GameDataReady
+std::string ArchiveListSupplyStatus();
+
 // Documents\\My Games\\Fallout4 (where the game reads its INIs).
 std::filesystem::path DocumentsFallout4Dir();

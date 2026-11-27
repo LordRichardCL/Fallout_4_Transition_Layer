@@ -16,6 +16,7 @@
 #include "log.hpp"
 #include "mapping.hpp"
 #include "records.hpp"
+#include "recorddefs.hpp"
 #include "scanner.hpp"
 #include "utils.hpp"
 
@@ -88,9 +89,10 @@ namespace
     // Sanity limit for a single record's data (corrupt-file guard).
     constexpr std::uint32_t kMaxRecordSize = 64u * 1024u * 1024u;
 
+    // Every record type the compiler can compile (recorddefs.cpp).
     bool IsWantedType(std::uint32_t sig)
     {
-        return sig == kKYWD || sig == kWEAP || sig == kARMO || sig == kLVLI;
+        return recdefs::IsSupportedType(sig);
     }
 
     bool read_exact(std::ifstream& in, void* buf, std::size_t len)

@@ -6,10 +6,14 @@
 #include "identity.h"
 #include "loadorder.hpp"
 #include "log.hpp"
+#include "recorddefs.hpp"
 #include "scanner.hpp"
 #include "utils.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <map>
+#include <set>
 
 namespace
 {
@@ -81,8 +85,173 @@ bool IsDummyPlugin(const std::string& pluginName)
     return false;
 }
 
-AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots, bool compileMode)
+int DummyLoadRank(const std::string& dummy)
 {
+    // Keywords first and leveled lists last: references mostly point
+    // LVLI -> WEAP/ARMO -> KYWD, so earlier dummies are the masters.
+    static const char* cats[] = { "Keywords", "Armor", "Weapons", "LeveledLists" };
+    for (int c = 0; c < 4; ++c) {
+        int n = 0;
+        for (const auto& d : DummySlots()) {
+            if (std::strcmp(d.category, cats[c]) != 0)
+                continue;
+            if (iequals(dummy, d.name))
+                return c * 100 + n;
+            ++n;
+        }
+    }
+    return 1000;
+}
+
+namespace
+{
+    std::string MainCategory(const ModuleDescriptor& m)
+    {
+        std::map<std::string, std::size_t> count;
+        for (const auto& r : m.records)
+            ++count[recdefs::CategoryOf(r.type)];
+        std::string top = "Other";
+        std::size_t most = 0;
+        for (const auto& kv : count)
+            if (kv.second > most) {
+                most = kv.second;
+                top = kv.first;
+            }
+        return top;
+    }
+
+    // Pool packing for the launch-time compiler.
+    AutoRouteSummary RoutePool(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots, const DummyAssignments* previous)
+    {
+        AutoRouteSummary summary;
+        const LoadOrder& lo = GetLoadOrder();
+
+        struct Pool { const DummySlotDef* def; std::uint32_t used; std::set<std::string> masters; std::size_t csvIndex; };
+        std::vector<Pool> pool;
+        for (const auto& d : DummySlots()) {
+            PluginHeaderInfo info;
+            if (!read_plugin_header(find_plugin_path(d.name), info))
+                continue;   // not installed
+            if (info.IsLight(d.name)) {
+                logf("AutoRoute: %s is ESL-flagged and cannot host records; ignored.", d.name);
+                continue;
+            }
+            pool.push_back({ &d, 0, {}, std::size_t(-1) });
+            ++summary.activeDummies;
+        }
+        std::sort(pool.begin(), pool.end(), [](const Pool& a, const Pool& b) {
+            return DummyLoadRank(a.def->name) < DummyLoadRank(b.def->name);
+        });
+        if (pool.empty())
+            logf("AutoRoute: no dummy plugin is installed - nothing can be compiled.");
+
+        for (const auto& e : lo.Entries()) {
+            if (e.isImplicit) {
+                summary.kept.emplace_back(e.name, "base game, DLC or Creation Club");
+                continue;
+            }
+            if (IsDummyPlugin(e.name)) {
+                summary.kept.emplace_back(e.name, "dummy plugin");
+                continue;
+            }
+            ++summary.considered;
+
+            if (IsPluginProtected(e.name) || IsSystemDependentCall(e.name.c_str())) {
+                ++summary.protectedOrSystem;
+                summary.kept.emplace_back(e.name, IsPluginProtected(e.name) ? "protected (protected_plugins.json)"
+                                                                             : "referenced by an F4SE DLL");
+                continue;
+            }
+            if (e.isLight && !g_compileLightPlugins) {
+                ++summary.nothingToMap;
+                summary.kept.emplace_back(e.name, "light (ESL) plugin: compiling it would free no full load-order slot");
+                continue;
+            }
+
+            ModuleDescriptor m;
+            m.name = e.name;
+            if (!scan_plugin_metadata(e.name, m)) {
+                summary.kept.emplace_back(e.name, "file not found or not a valid plugin");
+                continue;
+            }
+            scan_plugin_records(e.name, m);
+
+            if (m.containsWorldspace) {
+                ++summary.worldspace;
+                summary.kept.emplace_back(e.name, "contains worldspace records");
+                m.records.clear();
+                m.records.shrink_to_fit();
+                slot.modules.push_back(std::move(m));
+                continue;
+            }
+            if (m.records.empty()) {
+                ++summary.nothingToMap;
+                summary.kept.emplace_back(e.name, m.otherGroups.empty() ? "no records" : "no records of a type that can be compiled");
+                continue;
+            }
+            summary.categories[to_lower(e.name)] = MainCategory(m);
+
+            const std::uint32_t needed = static_cast<std::uint32_t>(OwnedCount(m));
+            auto fits = [&](const Pool& p) {
+                std::set<std::string> masters = p.masters;
+                for (const auto& ms : m.masters)
+                    masters.insert(to_lower(ms));
+                return kDummyCapacity - p.used >= needed && masters.size() <= 250;
+            };
+
+            Pool* target = nullptr;
+            if (previous) {   // same dummy as last time keeps the FormIDs
+                auto it = previous->find(to_lower(e.name));
+                if (it != previous->end())
+                    for (auto& p : pool)
+                        if (iequals(p.def->name, it->second) && fits(p))
+                            target = &p;
+            }
+            for (auto& p : pool) {
+                if (target)
+                    break;
+                if (fits(p))
+                    target = &p;
+            }
+            if (!target) {
+                ++summary.noDummyAvailable;
+                summary.kept.emplace_back(e.name, "no installed dummy plugin has room left");
+                continue;
+            }
+
+            target->used += needed;
+            for (const auto& ms : m.masters)
+                target->masters.insert(to_lower(ms));
+            if (target->csvIndex == std::size_t(-1)) {
+                CSVSlot cs;
+                cs.dummyPlugin = target->def->name;
+                cs.virtualID = target->def->virtualID;
+                cs.category = "Mixed";
+                target->csvIndex = csvSlots.size();
+                csvSlots.push_back(std::move(cs));
+            }
+            csvSlots[target->csvIndex].sourceMods.push_back(e.name);
+            if (g_debugLogging)
+                logf("AutoRoute: %s (%u new records) -> %s", e.name.c_str(), needed, target->def->name);
+            ++summary.routed;
+            slot.modules.push_back(std::move(m));
+        }
+
+        logf("AutoRoute: %zu plugins considered, %zu routed into %zu dummy plugins.", summary.considered, summary.routed,
+            csvSlots.size());
+        return summary;
+    }
+}
+
+AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots, bool compileMode,
+                                  const DummyAssignments* previous)
+{
+    slot.fileIndex = 0xF0;
+    slot.modules.clear();
+    csvSlots.clear();
+    if (compileMode)
+        return RoutePool(slot, csvSlots, previous);
+
     AutoRouteSummary summary;
     const LoadOrder& lo = GetLoadOrder();
 

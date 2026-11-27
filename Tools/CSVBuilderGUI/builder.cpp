@@ -213,12 +213,12 @@ namespace builder
         // ---- Same routing + planning as the DLL, written nowhere -------
         SlotDescriptor slot;
         std::vector<CSVSlot> routes;
-        AutoRouteSummary route = BuildAutoRouting(slot, routes, true);
+        AutoRouteSummary route = BuildAutoRouting(slot, routes, true, &pv.setup.state.assignments);
         pv.dummiesInstalled = route.activeDummies;
 
-        CompileOptions opt;
-        opt.archiveBudget = pv.archiveBudget = SetupArchiveBudget(res.paths);
+        CompileOptions opt = SetupCompileOptions(res.paths);
         opt.dryRun = true;
+        pv.archiveBudget = opt.archiveBudget;
         CompileResult plan = CompileRoutedPlugins(slot, routes, opt);
 
         // ---- Rows, in load order ------------------------------------------
@@ -228,10 +228,7 @@ namespace builder
         std::map<std::string, std::string> keptBy;
         for (const auto& k : route.kept)
             keptBy[to_lower(k.first)] = k.second;
-        std::map<std::string, std::string> categoryBy;
-        for (const auto& r : routes)
-            for (const auto& m : r.sourceMods)
-                categoryBy[to_lower(m)] = r.category;
+        const std::map<std::string, std::string>& categoryBy = route.categories;
 
         std::map<std::string, CSVSlot> compiledRoutes;
         for (const auto& e : lo.Entries()) {
@@ -276,6 +273,10 @@ namespace builder
             pv.rows.push_back(std::move(row));
         }
         pv.activePlugins = lo.Entries().size();
+        for (const auto& name : pv.setup.state.compiledPlugins)
+            for (const auto& r : pv.rows)
+                if (iequals(r.plugin, name) && r.status != Status::Compiles)
+                    pv.wouldLeave.push_back(r.plugin + ": " + r.reason);
         pv.dummiesUsed = compiledRoutes.size();
         for (auto& kv : compiledRoutes)
             pv.compiledRoutes.push_back(std::move(kv.second));

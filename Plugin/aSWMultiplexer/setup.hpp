@@ -61,6 +61,11 @@ struct SetupState
     std::vector<std::string> installedDummies;
     std::vector<std::string> addedArchives;
     std::map<std::string, std::string> dummyHashes;   // dummy -> "size:hash" as installed
+    std::map<std::string, std::string> assignments;   // compiled plugin (lower) -> dummy
+    // Plugins compiled by the previous setup that this setup left in the load
+    // order ("plugin: reason"). Their records got their original FormIDs
+    // back: saves made with the previous setup lose them.
+    std::vector<std::string> leftCompiledSet;
     bool archiveRecorded = false;
     bool archiveKeyWasPresent = false;
 };
@@ -83,6 +88,8 @@ struct SetupOutcome
     CompileResult compile;
     AutoRouteSummary routing;
     std::filesystem::path servedPluginsTxt; // fallback when installing failed
+    std::string fullArchiveList;            // sResourceArchiveList2 after setup (may exceed 1,023)
+    std::vector<std::string> leftCompiledSet;
 };
 
 std::filesystem::path SetupStateFile();
@@ -103,9 +110,17 @@ SetupOutcome RunSetup(const SetupPaths& paths, const std::string& method, const 
 // user applies a setup with the CSV Builder (or deletes setup_state.ini).
 std::string RestoreSetup(const SetupPaths& paths);
 
-// Characters free in sResourceArchiveList2, not counting archives a previous
-// setup added (so a preview after setup matches what a rebuild would do).
-std::size_t SetupArchiveBudget(const SetupPaths& paths);
+// Archive limits for the next compile (not counting archives a previous setup
+// added, so a preview after setup matches what a rebuild would do):
+//   * bExtendArchiveList=1 (default): no character limit - the plugin supplies
+//     the full list at runtime; archives per type limited to what the engine
+//     accepts through the list (256 per type) unless BSA Limit Expander is
+//     installed (and Daytripper 4's ExtendedArchiveLimit is not also on);
+//   * bExtendArchiveList=0: 1,023 characters minus the current list.
+CompileOptions SetupCompileOptions(const SetupPaths& paths);
+
+// sResourceArchiveList2 as the game will read it (Fallout4Custom.ini, then Fallout4.ini).
+std::string SetupArchiveList(const SetupPaths& paths);
 
 // plugins.txt after setup (exposed for tests).
 std::string BuildSetupPluginsTxt(const std::string& current, const std::vector<std::string>& compiledNow,

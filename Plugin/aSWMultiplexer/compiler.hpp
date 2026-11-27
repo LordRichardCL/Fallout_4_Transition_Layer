@@ -13,7 +13,7 @@
 // Original mod files are never modified (Renewed ground rule 4).
 //
 // A plugin is compiled only when the result provably reproduces it:
-//   - its only non-empty groups are KYWD / ARMO / WEAP / LVLI;
+//   - its only non-empty groups are record types recorddefs.cpp supports (50);
 //   - every subrecord is known (FormID positions from the Renewed record
 //     definitions) and no record carries scripts (VMAD) or owner data (COED);
 //   - it is not localized (its strings would live in files named after it);
@@ -35,8 +35,15 @@
 
 struct CompileOptions
 {
-    // Characters still free in sResourceArchiveList2 (1,023 - current length).
+    // Characters still free in sResourceArchiveList2. 1,023 minus the current
+    // length when only the game's own INI read is available; unlimited when
+    // the plugin supplies the full list at runtime (archivelist, default).
     std::size_t archiveBudget = 0;
+
+    // Archives that may still come through the list before the engine's limit
+    // of 256 per type (general / textures); unlimited with BSA Limit Expander.
+    std::size_t maxGeneralArchives = static_cast<std::size_t>(-1);
+    std::size_t maxTextureArchives = static_cast<std::size_t>(-1);
 
     // Plan only: decide what would be compiled, write nothing (CSV Builder preview).
     bool dryRun = false;

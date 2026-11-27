@@ -24,6 +24,8 @@ bool g_autoRoute = true;
 bool g_compileMode = true;
 bool g_autoSetup = true;
 bool g_verifySetup = true;
+bool g_compileLightPlugins = false;
+bool g_extendArchiveList = true;
 
 std::string g_targetModule;
 std::string g_csvPath;
@@ -107,6 +109,8 @@ void LoadConfig()
     g_compileMode = !iequals(ReadIniString("General", "sMode", "compile"), "redirect");
     g_autoSetup = ReadIniBool("General", "bAutoSetup", true);
     g_verifySetup = ReadIniBool("General", "bVerifySetupOnLaunch", true);
+    g_compileLightPlugins = ReadIniBool("General", "bCompileLightPlugins", false);
+    g_extendArchiveList = ReadIniBool("General", "bExtendArchiveList", true);
 
     // Read strings
     g_targetModule = ReadIniString("General", "sTargetModule", "");

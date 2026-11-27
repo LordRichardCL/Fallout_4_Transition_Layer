@@ -210,8 +210,10 @@
     <ClInclude Include="log.hpp" />
     <ClInclude Include="mapping.hpp" />
     <ClInclude Include="pch.h" />
+    <ClInclude Include="recorddefs.hpp" />
     <ClInclude Include="records.hpp" />
     <ClInclude Include="relocations.hpp" />
+    <None Include="condition_functions.inc" />
     <ClInclude Include="runtime_hooks.hpp" />
     <ClInclude Include="scanner.hpp" />
     <ClInclude Include="setup.hpp" />
@@ -234,6 +236,7 @@
     <ClCompile Include="mapping.cpp" />
     <ClCompile Include="Plugin.cpp" />
     <ClCompile Include="runtime_hooks.cpp" />
+    <ClCompile Include="recorddefs.cpp" />
     <ClCompile Include="scanner.cpp" />
     <ClCompile Include="setup.cpp" />
     <ClCompile Include="utils.cpp" />

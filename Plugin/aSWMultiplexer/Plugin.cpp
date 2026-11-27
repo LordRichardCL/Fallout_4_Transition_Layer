@@ -57,6 +57,8 @@ namespace fs = std::filesystem;
 static SetupCheck g_setupCheck;
 static bool g_setupRan = false;
 static SetupOutcome g_setupOutcome;
+static std::string g_archiveListError;
+static SetupPaths InGameSetupPaths();
 static std::string g_redirectError;
 static bool g_gameDataReady = false;
 
@@ -258,8 +260,28 @@ static void WriteStatusReport(const char* phase)
         out << "\n";
         for (const auto& d : st.installedDummies)
             out << "    " << d << "\n";
-        if (!st.addedArchives.empty())
-            out << "  Archives added to sResourceArchiveList2 (Fallout4Custom.ini): " << st.addedArchives.size() << "\n";
+        if (!st.addedArchives.empty()) {
+            const std::size_t len = SetupArchiveList(InGameSetupPaths()).size();
+            out << "  Archives added to sResourceArchiveList2 (Fallout4Custom.ini): " << st.addedArchives.size()
+                << " (list: " << len << " characters" << (len > 1023 ? ", longer than the game reads by itself" : "") << ")\n";
+            if (len > 1023) {
+                out << "  Full archive list: " << ArchiveListSupplyStatus() << "\n";
+                const std::string supply = ArchiveListSupplyStatus();
+                if (g_gameDataReady && supply.rfind("supplied", 0) != 0 && supply.rfind("left to", 0) != 0 &&
+                    supply.rfind("not needed", 0) != 0)
+                    todo.push_back("The full archive list could not be supplied (" + supply +
+                                   "): some compiled plugins' meshes/textures may be missing. Start the game through F4SE.");
+            }
+        }
+        if (!st.leftCompiledSet.empty()) {
+            out << "  WARNING - left the compiled set at the last setup (saves made before lose their records):\n";
+            for (const auto& l : st.leftCompiledSet)
+                out << "    " << l << "\n";
+            todo.push_back("Some plugins are no longer compiled (see [Setup]). If you were mid-playthrough, items from "
+                           "them in your saves were lost: protect the cause, or start a new game.");
+        }
+        if (!g_archiveListError.empty())
+            todo.push_back(g_archiveListError);
 
         if (g_setupRan) {
             std::size_t staying = 0;
@@ -339,6 +361,7 @@ static void OnF4SEMessage(F4SEMessagingInterface::Message* msg)
             return;
 
         g_gameDataReady = true;
+        RestoreArchiveListSetting();
         if (g_compileMode) {
             const RedirectStats rs = GetRedirectStats();
             logf("GameDataReady: compiled plugins opened %u time(s), plugins.txt served %u time(s), "
@@ -456,6 +479,17 @@ static SetupPaths InGameSetupPaths()
     return p;
 }
 
+// A setup whose archive list is longer than the game reads (1,023
+// characters) needs the full list supplied at every launch.
+static void SupplyArchiveListIfNeeded(const SetupPaths& paths)
+{
+    if (LoadSetupState().addedArchives.empty())
+        return;
+    const std::string list = SetupArchiveList(paths);
+    if (!InstallArchiveListSupply(list, g_archiveListError))
+        STEP("WARNING: " + g_archiveListError);
+}
+
 static void RunSetupPipeline()
 {
     const SetupPaths paths = InGameSetupPaths();
@@ -468,6 +502,7 @@ static void RunSetupPipeline()
 
     if (g_setupCheck.need == SetupNeed::None) {
         STEP("Setup done by " + g_setupCheck.state.method + " on " + g_setupCheck.state.timestamp + " - nothing to do.");
+        SupplyArchiveListIfNeeded(paths);
         g_pipelineRan = true;
         return;
     }
@@ -494,6 +529,9 @@ static void RunSetupPipeline()
     }
     STEP("Compiled " + std::to_string(g_setupOutcome.compile.compiledPlugins.size()) + " plugins into " +
         std::to_string(g_setupOutcome.compile.outputs.size()) + " dummy plugins.");
+
+    if (g_setupOutcome.installed)
+        SupplyArchiveListIfNeeded(paths);
 
     if (!g_setupOutcome.installed && !g_setupOutcome.compile.outputs.empty()) {
         // Could not write the files: serve them for this launch instead.

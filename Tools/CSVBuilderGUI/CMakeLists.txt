@@ -20,6 +20,7 @@ add_executable(csvbuilder_gui WIN32
     ${CORE}/loadorder.cpp
     ${CORE}/log.cpp
     ${CORE}/mapping.cpp
+    ${CORE}/recorddefs.cpp
     ${CORE}/scanner.cpp
     ${CORE}/setup.cpp
     ${CORE}/utils.cpp

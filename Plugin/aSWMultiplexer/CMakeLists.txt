@@ -49,6 +49,7 @@ add_library(aSWMultiplexer SHARED
     log.cpp
     mapping.cpp
     runtime_hooks.cpp
+    recorddefs.cpp
     scanner.cpp
     setup.cpp
     utils.cpp

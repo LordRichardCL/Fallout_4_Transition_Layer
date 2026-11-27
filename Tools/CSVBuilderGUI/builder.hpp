@@ -61,6 +61,9 @@ namespace builder
         std::filesystem::path pluginsTxt;
         std::vector<std::filesystem::path> dataRoots;
         SetupCheck setup;                        // flag state for this install
+        // Plugins the current setup compiled that a new setup would leave in the
+        // load order (their records get their old FormIDs back: saves lose them).
+        std::vector<std::string> wouldLeave;
     };
 
     // Where the CSV Builder writes: <overwrite>\F4SE\Plugins\Multiplexer for
