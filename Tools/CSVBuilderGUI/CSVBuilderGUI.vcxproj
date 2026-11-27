@@ -96,6 +96,7 @@
     <ClCompile Include="..\..\Plugin\aSWMultiplexer\log.cpp" />
     <ClCompile Include="..\..\Plugin\aSWMultiplexer\mapping.cpp" />
     <ClCompile Include="..\..\Plugin\aSWMultiplexer\scanner.cpp" />
+    <ClCompile Include="..\..\Plugin\aSWMultiplexer\setup.cpp" />
     <ClCompile Include="..\..\Plugin\aSWMultiplexer\utils.cpp" />
     <ClCompile Include="..\..\Plugin\aSWMultiplexer\extern\zlib\adler32.c">
       <CompileAs>CompileAsC</CompileAs>

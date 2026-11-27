@@ -32,6 +32,13 @@ extern bool g_autoRoute;
 // sMode=redirect: legacy LookupFormByID redirection (needs [Hooks]).
 extern bool g_compileMode;
 
+// bAutoSetup=1 (default): when no valid setup exists, the plugin performs it
+// at game start (runtime fallback for users who never run the CSV Builder).
+extern bool g_autoSetup;
+// bVerifySetupOnLaunch=1 (default): a completed setup is re-checked against
+// the mod list at each launch; 0 trusts the flag completely.
+extern bool g_verifySetup;
+
 // ------------------------------------------------------------
 // [Hooks] section
 // ------------------------------------------------------------

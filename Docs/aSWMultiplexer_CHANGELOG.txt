@@ -4,6 +4,28 @@ aSWMultiplexer - Changelog
 1.3.0 - Launch-time compiler, CSV Builder GUI, Mod Organizer 2
 ---------------------------------------------------------------
 
+TWO SETUP WORKFLOWS + PERSISTENT, VERSIONED SETUP FLAG (setup.cpp)
+- CSV Builder (preferred): "Apply setup" writes the CSV data, installs the
+  compiled Dummy plugins (MO2: into overwrite), updates plugins.txt and
+  loadorder.txt (MO2: the profile's), adds the archives to
+  Fallout4Custom.ini (profile-local INIs respected) and writes
+  setup_state.ini. "Restore original" undoes all of it.
+- Runtime fallback: at game start the DLL checks setup_state.ini and does
+  nothing when the setup is complete, current (kSetupVersion), made for the
+  same mod list (fingerprint) and still in place. Otherwise
+  (bAutoSetup=1) it performs the same setup itself, then the game continues.
+- The flag stores version, method, date, fingerprint, compiled plugins,
+  installed dummies (with file hashes) and added archives. A higher
+  kSetupVersion in a future release rebuilds existing setups automatically.
+- A mod manager reverting plugins.txt is detected and repaired.
+- Setups are re-evaluated on the load order as the user arranged it
+  (compiled plugins count as active), so rebuilds compile the same plugins.
+- Backups in Multiplexer\Backup; all files written atomically.
+- If the setup files cannot be written, that launch is served through the
+  import wrappers instead (emergency fallback) and the flag stays open.
+- bVerifySetupOnLaunch=0 trusts the flag without checking the mod list.
+
+
 LAUNCH-TIME COMPILER (sMode=compile, default) - compiler.cpp, iat.cpp
 - Routed plugins are compiled into the Dummy_*.esp plugins at launch and
   switched off, freeing load-order slots. Cached: rebuilt only when the
@@ -20,6 +42,8 @@ LAUNCH-TIME COMPILER (sMode=compile, default) - compiler.cpp, iat.cpp
   overrides are compiled only if no winner changes; records owned by a
   compiled plugin fold later compiled overrides; stable FormIDs in
   FormMap.tsv; original files never modified.
+- (Superseded by the setup flow above: files are now installed, the
+  import wrappers are only the emergency fallback.)
 - Compiled dummies load at the end (Keywords, Armor, Weapons, LeveledLists)
   and a compiled record may only reference dummies loaded before it.
 - Dummy plugins only need to be installed; the used ones are enabled in the

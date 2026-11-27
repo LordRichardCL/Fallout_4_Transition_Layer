@@ -22,6 +22,8 @@ bool g_enableRuntimeRewrite = true;
 bool g_writeSkippedModules = true;
 bool g_autoRoute = true;
 bool g_compileMode = true;
+bool g_autoSetup = true;
+bool g_verifySetup = true;
 
 std::string g_targetModule;
 std::string g_csvPath;
@@ -103,6 +105,8 @@ void LoadConfig()
     g_writeSkippedModules = ReadIniBool("General", "bWriteSkippedModules", true);
     g_autoRoute = ReadIniBool("General", "bAutoRoute", true);
     g_compileMode = !iequals(ReadIniString("General", "sMode", "compile"), "redirect");
+    g_autoSetup = ReadIniBool("General", "bAutoSetup", true);
+    g_verifySetup = ReadIniBool("General", "bVerifySetupOnLaunch", true);
 
     // Read strings
     g_targetModule = ReadIniString("General", "sTargetModule", "");
@@ -128,6 +132,7 @@ void LoadConfig()
     logf("  Target Module: '%s'", g_targetModule.empty() ? "<none>" : g_targetModule.c_str());
     logf("  Mode: %s", g_compileMode ? "COMPILE (launch-time compiler)" : "REDIRECT (legacy FormID hook)");
     logf("  Routing: %s", g_autoRoute ? "AUTOMATIC (live load order)" : "CSV + slot.cfg");
+    logf("  Runtime setup fallback: %s, verify on launch: %s", g_autoSetup ? "ON" : "OFF", g_verifySetup ? "ON" : "OFF");
     logf("  CSV Path: '%s'%s", g_csvPath.c_str(), g_autoRoute ? " (unused)" : "");
     logf("  Runtime Rewrite: %s", g_enableRuntimeRewrite ? "ENABLED" : "DISABLED");
     logf("  Write Skipped Modules: %s", g_writeSkippedModules ? "ENABLED" : "DISABLED");

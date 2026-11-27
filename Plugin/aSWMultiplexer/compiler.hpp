@@ -71,7 +71,6 @@ struct CompileResult
     std::vector<CompiledOutput> outputs;
     std::vector<std::string> compiledPlugins;   // switched off in the served plugins.txt
     std::vector<std::string> archives;          // appended to sResourceArchiveList2
-    std::filesystem::path pluginsTxt;           // served instead of the real one
 };
 
 // Static checks that need only the plugin itself (also used by the CSV
@@ -79,17 +78,15 @@ struct CompileResult
 std::string CheckCompileEligibility(const ModuleDescriptor& module);
 
 // Compile the routed modules of 'slot' (records must be scanned) into the
-// dummy plugins named in 'routes'. Writes outputs, plugins.txt, FormMap.tsv,
-// manifest and fingerprint under <Multiplexer>\\Compiled.
+// dummy plugins named in 'routes'. Writes the compiled dummies to
+// <Multiplexer>\\Compiled and updates FormMap.tsv (installing them is
+// setup.cpp's job).
 CompileResult CompileRoutedPlugins(SlotDescriptor& slot, const std::vector<CSVSlot>& routes, const CompileOptions& options);
 
 // Fingerprint of everything that influences the compiled result (active
-// plugins with size + date, dummy plugins, F4SE DLLs, protected list, version).
+// plugins with size + date, installed dummies, F4SE DLLs, protected list,
+// INI, MCM configs, archives, format version). Never includes files the
+// setup writes itself.
 std::string ComputeCompileFingerprint();
-
-// Re-use the previous build if its fingerprint matches. Fills 'result' from
-// the saved manifest.
-bool LoadCachedCompile(const std::string& fingerprint, CompileResult& result);
-void SaveCompileFingerprint(const std::string& fingerprint, const CompileResult& result);
 
 std::filesystem::path CompiledDir();

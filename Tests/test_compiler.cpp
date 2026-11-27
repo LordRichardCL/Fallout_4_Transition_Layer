@@ -117,23 +117,13 @@ int main(int, char** argv) {
   ModuleDescriptor l; CHECK(scan_plugin_metadata("Dummy_LeveledLists_01.esp", l)); scan_plugin_records("Dummy_LeveledLists_01.esp", l);
   CHECK(l.records.size() == 1 && l.records[0].fileFormID == 0x00000500 && l.records[0].payload.editorName == "Fold2");
 
-  // Served plugins.txt
-  std::ifstream pt(r.pluginsTxt); std::stringstream ss; ss << pt.rdbuf(); std::string txt = ss.str();
-  std::cout << txt;
-  CHECK(txt.find("\nWeapMod.esp\r\n") != std::string::npos);
-  CHECK(txt.find("*PinnedMod.esp") != std::string::npos);
-  CHECK(txt.find("*Dummy_Armor_01.esp\r\n*Dummy_Weapons_01.esp\r\n*Dummy_LeveledLists_01.esp\r\n") != std::string::npos);
-  CHECK(txt.find("*Dummy_Weapons_01.esp") == txt.rfind("*Dummy_Weapons_01.esp"));
-
   // Stable FormIDs: add a record to WeapMod, recompile: existing IDs unchanged, new one appended.
   SetDataRoots({}); ResetScannerCaches();
   std::string fp1 = ComputeCompileFingerprint();
-  SaveCompileFingerprint(fp1, r);
-  CompileResult cached; CHECK(LoadCachedCompile(fp1, cached) && cached.fromCache && cached.outputs.size() == 3 && cached.compiledPlugins.size() == 4);
   write(data / "WeapMod.esp", { tes4(0, fo4),
         grup("KYWD", cat({ rec("KYWD", 0, 0x01000799, sub("EDID", zstr("kwFirst"))), rec("KYWD", 0, 0x01000800, sub("EDID", zstr("kwNew"))) })),
         grup("WEAP", rec("WEAP", 0, 0x01000801, sub("EDID", zstr("WeapNew")))) });
-  CHECK(ComputeCompileFingerprint() != fp1);
+  CHECK(ComputeCompileFingerprint() != fp1);   // a plugin changed
   CHECK(GetLoadOrder().Build());
   SlotDescriptor slot2; std::vector<CSVSlot> routes2; BuildAutoRouting(slot2, routes2, true);
   CompileResult r2 = CompileRoutedPlugins(slot2, routes2, opt);

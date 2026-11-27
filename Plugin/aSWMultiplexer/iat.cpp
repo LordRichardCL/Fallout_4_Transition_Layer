@@ -245,26 +245,7 @@ std::string ArchiveListSuffix()
     return g_archiveSuffix;
 }
 
-std::size_t ArchiveListBudget()
+std::filesystem::path DocumentsFallout4Dir()
 {
-    const fs::path dir = DocumentsFallout4();
-    std::string value;
-    bool found = false;
-    for (const char* ini : { "Fallout4Custom.ini", "Fallout4.ini" }) {
-        if (dir.empty())
-            break;
-        char buf[4096] = {};
-        const std::string path = (dir / ini).string();
-        DWORD n = GetPrivateProfileStringA("Archive", "sResourceArchiveList2", "\x01", buf, sizeof(buf), path.c_str());
-        if (n == 1 && buf[0] == '\x01')
-            continue;   // key not present in this file
-        value.assign(buf, n);
-        found = true;
-        break;
-    }
-    if (!found)
-        value = "Fallout4 - Animations.ba2";   // Fallout4_Default.ini (1.10.163)
-
-    logf("Archive list: sResourceArchiveList2 is %zu characters (limit %zu).", value.size(), kArchiveListLimit);
-    return value.size() >= kArchiveListLimit ? 0 : kArchiveListLimit - value.size();
+    return DocumentsFallout4();
 }

@@ -45,6 +45,11 @@ struct LoadOrderSources
 {
     std::filesystem::path pluginsTxt;
     std::filesystem::path cccFile;
+
+    // Plugins listed in plugins.txt that count as active even without '*'
+    // (the plugins a completed setup switched off: the load order is always
+    // evaluated as the user arranged it, before setup).
+    std::vector<std::string> forceActive;
 };
 
 class LoadOrder

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "builder.hpp"
+#include "setup.hpp"
 #include "csv_loader.hpp"
 #include "utils.hpp"
 #include <zlib.h>
@@ -83,19 +84,41 @@ int main(int, char** argv) {
   text(prof / "Fallout4Custom.ini", "[Archive]\nsResourceArchiveList2=Fallout4 - Animations.ba2\n");
   pv = builder::RunPreview(cfg);
   CHECK(pv.compiled == 1 && pv.compiledFull == 1 && pv.dummiesUsed == 1);
-  CHECK(builder::WriteRoutingFiles(pv, true).empty());
-  std::vector<CSVSlot> csv; CHECK(load_csv_slots((pv.outputDir / "loadorder_mapped_filtered_clean.csv").string(), csv));
-  CHECK(csv.size() == 1 && csv[0].dummyPlugin == "Dummy_Weapons_01.esp" && csv[0].virtualID == 1001 && csv[0].sourceMods.size() == 1 && csv[0].sourceMods[0] == "WeapMod.esp");
-  std::ifstream ini(pv.outputDir / "multiplexer.ini"); std::stringstream ss; ss << ini.rdbuf(); CHECK(ss.str().find("bAutoRoute=0") != std::string::npos);
-  CHECK(builder::WriteIniValue(pv.outputDir / "multiplexer.ini", "General", "bAutoRoute", "1"));
-  std::ifstream ini2(pv.outputDir / "multiplexer.ini"); std::stringstream s2; s2 << ini2.rdbuf(); CHECK(s2.str() == "[General]\r\nbAutoRoute=1\r\n");
-
   CHECK(builder::SetProtected(pv, "WeapMod.esp", true).empty());
   pv = builder::RunPreview(cfg);
   for (auto& r : pv.rows) if (r.plugin == "WeapMod.esp") { CHECK(r.isProtected); CHECK(r.status == builder::Status::NotRouted); CHECK(r.reason.find("protected") != std::string::npos); }
   CHECK(builder::SetProtected(pv, "WeapMod.esp", false).empty());
   pv = builder::RunPreview(cfg);
   CHECK(pv.compiled == 1);
+
+  // ---- Apply setup (preferred workflow) on the MO2 profile
+  builder::ApplyResult ar = builder::ApplySetup(cfg);
+  CHECK(ar.ok); if (!ar.ok) std::cerr << ar.error << "\n";
+  std::ifstream pt(prof / "plugins.txt"); std::stringstream pts; pts << pt.rdbuf();
+  std::cout << pts.str();
+  CHECK(pts.str() == "# comment\r\nWeapMod.esp\r\n*ArmorMod.esp\r\n*Dummy_Weapons_01.esp\r\n");
+  CHECK(fs::exists(prof / "loadorder.txt"));
+  CHECK(fs::exists(inst / "overwrite" / "Dummy_Weapons_01.esp"));                 // compiled copy wins over the mod's empty one
+  CHECK(fs::file_size(mods / "aSWMultiplexer" / "Dummy_Weapons_01.esp") < 200);   // the mod itself is untouched
+  CHECK(ReadIniValue(prof / "Fallout4Custom.ini", "Archive", "sResourceArchiveList2") == "Fallout4 - Animations.ba2, WeapMod - Main.ba2");
+  CHECK(fs::exists(pv.outputDir / "setup_state.ini") && fs::exists(pv.outputDir / "loadorder_mapped_filtered_clean.csv"));
+  std::string err;
+  SetupCheck status = builder::CurrentSetupStatus(cfg, err);
+  CHECK(status.need == SetupNeed::None && status.state.method == "CSV Builder");
+  pv = builder::RunPreview(cfg);     // after setup the preview still shows the same plan
+  CHECK(pv.compiled == 1 && pv.setup.need == SetupNeed::None);
+
+  // What the game sees at launch through MO2's virtual Data folder: setup complete, nothing to do.
+  SetupPaths gamePaths = builder::ResolveSetupPaths(cfg, err);
+  CHECK(CheckSetup(gamePaths).need == SetupNeed::None);
+
+  // ---- Restore original
+  CHECK(builder::RestoreOriginal(cfg).empty());
+  std::ifstream pt2(prof / "plugins.txt"); std::stringstream pts2; pts2 << pt2.rdbuf();
+  CHECK(pts2.str() == "# comment\r\n*WeapMod.esp\r\n*ArmorMod.esp\r\nDummy_Weapons_01.esp\r\n");
+  CHECK(!fs::exists(inst / "overwrite" / "Dummy_Weapons_01.esp"));
+  CHECK(ReadIniValue(prof / "Fallout4Custom.ini", "Archive", "sResourceArchiveList2") == "Fallout4 - Animations.ba2");
+  CHECK(builder::CurrentSetupStatus(cfg, err).need == SetupNeed::Suspended);
 
   // Standalone install
   builder::Config sc; sc.kind = builder::InstallKind::Standalone; sc.gamePath = game; sc.localAppData = root / "LocalAppData";

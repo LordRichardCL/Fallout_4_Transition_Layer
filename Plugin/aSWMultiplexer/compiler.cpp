@@ -1050,45 +1050,6 @@ CompileResult CompileRoutedPlugins(SlotDescriptor& slot, const std::vector<CSVSl
         }
     }
 
-    // ------------------------------------------------------------------
-    // 6. plugins.txt served to the game
-    // ------------------------------------------------------------------
-    {
-        std::set<std::string> off;
-        for (const auto& p : result.compiledPlugins)
-            off.insert(to_lower(p));
-
-        std::ostringstream txt;
-        std::ifstream in(lo.PluginsTxtPath());
-        std::string line;
-        while (std::getline(in, line)) {
-            if (!line.empty() && line.back() == '\r')
-                line.pop_back();
-            const std::string t = trim(line);
-            if (t.empty() || t[0] == '#') {
-                txt << line << "\r\n";
-                continue;
-            }
-            const bool active = t[0] == '*';
-            const std::string name = trim(active ? t.substr(1) : t);
-            if (IsDummyPlugin(name)) {
-                if (!writtenDummies.count(to_lower(name)))
-                    txt << name << "\r\n";   // empty dummy: off, saves a slot
-                continue;
-            }
-            if (active && off.count(to_lower(name)))
-                txt << name << "\r\n";       // compiled: switched off
-            else
-                txt << line << "\r\n";
-        }
-        for (const auto& o : result.outputs)
-            txt << "*" << o.dummy << "\r\n";
-
-        result.pluginsTxt = CompiledDir() / "plugins.txt";
-        std::ofstream outTxt(result.pluginsTxt, std::ios::binary | std::ios::trunc);
-        outTxt << txt.str();
-    }
-
     std::size_t compiled = result.compiledPlugins.size();
     logf("Compiler: %zu plugins compiled into %zu dummy plugins (%zu stay in the load order).",
         compiled, result.outputs.size(), result.plan.size() - compiled);
@@ -1106,20 +1067,25 @@ CompileResult CompileRoutedPlugins(SlotDescriptor& slot, const std::vector<CSVSl
 
 std::string ComputeCompileFingerprint()
 {
+    // Inputs only. Files the setup writes itself (dummy plugins, plugins.txt,
+    // loadorder.txt, Fallout4Custom.ini, the CSV in automatic mode,
+    // FormMap.tsv) are left out so a completed setup stays "up to date".
     std::string s = "format=" + std::to_string(kCompilerFormatVersion) + "\n";
     s += "autoRoute=" + std::to_string(g_autoRoute) + "\n";
 
     const LoadOrder& lo = GetLoadOrder();
-    s += "pluginsTxt=" + FileStamp(lo.PluginsTxtPath()) + "\n";
     for (const auto& e : lo.Entries())
-        s += e.name + "=" + FileStamp(find_plugin_path(e.name)) + "\n";
+        if (!IsDummyPlugin(e.name))
+            s += e.name + "=" + FileStamp(find_plugin_path(e.name)) + "\n";
     for (const auto& d : DummySlots())
-        s += std::string(d.name) + "=" + FileStamp(find_plugin_path(d.name)) + "\n";
+        s += std::string(d.name) + (find_plugin_path(d.name).empty() ? "=absent\n" : "=installed\n");
     for (const auto& kv : ListDataFolder(fs::path("F4SE") / "Plugins"))
         if (iends_with(kv.first, ".dll"))
             s += kv.first + "=" + FileStamp(kv.second) + "\n";
-    for (const char* f : { "protected_plugins.json", "multiplexer.ini", "loadorder_mapped_filtered_clean.csv" })
-        s += std::string(f) + "=" + FileStamp(MultiplexerFile(f)) + "\n";
+    s += "protected=" + FileStamp(MultiplexerFile("protected_plugins.json")) + "\n";
+    s += "ini=" + std::to_string(Fnv(ReadWholeFile(MultiplexerFile("multiplexer.ini")))) + "\n";
+    if (!g_autoRoute)
+        s += "csv=" + std::to_string(Fnv(ReadWholeFile(MultiplexerFile("loadorder_mapped_filtered_clean.csv")))) + "\n";
     s += "ba2=";
     for (const auto& kv : ListDataFolder(""))
         if (iends_with(kv.first, ".ba2"))
@@ -1134,80 +1100,4 @@ std::string ComputeCompileFingerprint()
         return all;
     }()));
     return Hex(Fnv(s), 16);
-}
-
-bool LoadCachedCompile(const std::string& fingerprint, CompileResult& result)
-{
-    std::ifstream fp(CompiledDir() / "fingerprint.txt");
-    std::string saved;
-    if (!std::getline(fp, saved) || trim(saved) != fingerprint)
-        return false;
-
-    std::ifstream in(CompiledDir() / "manifest.tsv");
-    if (!in)
-        return false;
-
-    CompileResult r;
-    std::string line;
-    while (std::getline(in, line)) {
-        std::vector<std::string> f;
-        std::stringstream ss(line);
-        std::string part;
-        while (std::getline(ss, part, '\t'))
-            f.push_back(part);
-        if (f.empty())
-            continue;
-        if (f[0] == "output" && f.size() >= 3) {
-            CompiledOutput o;
-            o.dummy = f[1];
-            o.records = static_cast<std::size_t>(std::stoul(f[2]));
-            o.file = CompiledDir() / o.dummy;
-            std::error_code ec;
-            if (!fs::is_regular_file(o.file, ec))
-                return false;
-            for (std::size_t i = 3; i < f.size(); ++i)
-                o.sources.push_back(f[i]);
-            r.outputs.push_back(std::move(o));
-        }
-        else if (f[0] == "compiled" && f.size() >= 2) r.compiledPlugins.push_back(f[1]);
-        else if (f[0] == "archive" && f.size() >= 2) r.archives.push_back(f[1]);
-        else if (f[0] == "plan" && f.size() >= 5) {
-            CompilePlanEntry p;
-            p.plugin = f[1];
-            p.dummy = f[2];
-            p.compiled = f[3] == "1";
-            p.reason = f[4];
-            r.plan.push_back(std::move(p));
-        }
-    }
-    r.pluginsTxt = CompiledDir() / "plugins.txt";
-    std::error_code ec;
-    if (!fs::is_regular_file(r.pluginsTxt, ec))
-        return false;
-
-    r.ok = true;
-    r.fromCache = true;
-    result = std::move(r);
-    return true;
-}
-
-void SaveCompileFingerprint(const std::string& fingerprint, const CompileResult& result)
-{
-    {
-        std::ofstream out(CompiledDir() / "manifest.tsv", std::ios::trunc);
-        for (const auto& o : result.outputs) {
-            out << "output\t" << o.dummy << '\t' << o.records;
-            for (const auto& s : o.sources)
-                out << '\t' << s;
-            out << '\n';
-        }
-        for (const auto& p : result.compiledPlugins)
-            out << "compiled\t" << p << '\n';
-        for (const auto& a : result.archives)
-            out << "archive\t" << a << '\n';
-        for (const auto& p : result.plan)
-            out << "plan\t" << p.plugin << '\t' << p.dummy << '\t' << (p.compiled ? 1 : 0) << '\t' << p.reason << '\n';
-    }
-    std::ofstream fp(CompiledDir() / "fingerprint.txt", std::ios::trunc);
-    fp << fingerprint << '\n';
 }

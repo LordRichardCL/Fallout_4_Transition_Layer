@@ -15,6 +15,7 @@
 
 #include "csv_loader.hpp"
 #include "mo2.hpp"
+#include "setup.hpp"
 
 namespace builder
 {
@@ -59,6 +60,7 @@ namespace builder
         std::filesystem::path outputDir;
         std::filesystem::path pluginsTxt;
         std::vector<std::filesystem::path> dataRoots;
+        SetupCheck setup;                        // flag state for this install
     };
 
     // Where the CSV Builder writes: <overwrite>\F4SE\Plugins\Multiplexer for
@@ -67,17 +69,29 @@ namespace builder
 
     Preview RunPreview(const Config& cfg);
 
-    // Write loadorder_mapped_filtered_clean.csv + slot.cfg (routing of the
-    // plugins that compile). With useInGame, also sets bAutoRoute=0 in the
-    // output folder's multiplexer.ini so the game uses exactly this routing.
-    std::string WriteRoutingFiles(const Preview& preview, bool useInGame);
+    // The files a setup reads and writes for this install (MO2: the profile's
+    // plugins.txt / loadorder.txt / INIs, compiled dummies into overwrite).
+    SetupPaths ResolveSetupPaths(const Config& cfg, std::string& error);
+
+    // Current setup flag + whether a setup is needed (same check the game runs).
+    SetupCheck CurrentSetupStatus(const Config& cfg, std::string& error);
+
+    struct ApplyResult
+    {
+        bool ok = false;
+        std::string error;
+        SetupOutcome outcome;
+    };
+
+    // Perform the setup now (preferred workflow): CSV data, compiled dummy
+    // plugins, plugins.txt, loadorder.txt, archive list, setup flag. The game
+    // then finds a completed setup and does nothing at launch.
+    ApplyResult ApplySetup(const Config& cfg);
+
+    // Undo the setup (plugins re-enabled, dummies and archive list restored).
+    std::string RestoreOriginal(const Config& cfg);
 
     // Add/remove a plugin from protected_plugins.json in the output folder.
     std::string SetProtected(const Preview& preview, const std::string& plugin, bool isProtected);
 
-    // Characters left in sResourceArchiveList2 (Fallout4Custom.ini, then Fallout4.ini in iniDir).
-    std::size_t ArchiveBudgetFromIni(const std::filesystem::path& iniDir);
-
-    // Set or add "key=value" in [section] of an INI file (creates it).
-    bool WriteIniValue(const std::filesystem::path& file, const std::string& section, const std::string& key, const std::string& value);
 }

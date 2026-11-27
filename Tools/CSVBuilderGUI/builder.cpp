@@ -53,27 +53,6 @@ namespace builder
             return names;
         }
 
-        std::string IniValue(const fs::path& file, const std::string& section, const std::string& key, bool& found)
-        {
-            found = false;
-            std::ifstream in(file, std::ios::binary);
-            std::string line, current;
-            while (std::getline(in, line)) {
-                line = trim(line);
-                if (line.empty() || line[0] == ';' || line[0] == '#')
-                    continue;
-                if (line.front() == '[' && line.back() == ']') {
-                    current = line.substr(1, line.size() - 2);
-                    continue;
-                }
-                const auto eq = line.find('=');
-                if (eq != std::string::npos && iequals(current, section) && iequals(trim(line.substr(0, eq)), key)) {
-                    found = true;
-                    return trim(line.substr(eq + 1));
-                }
-            }
-            return {};
-        }
     }
 
     fs::path DefaultOutputDir(const Config& cfg, std::string* error)
@@ -90,145 +69,145 @@ namespace builder
         return cfg.gamePath / "Data" / kMultiplexerRel;
     }
 
-    std::size_t ArchiveBudgetFromIni(const fs::path& iniDir)
+    namespace
     {
-        constexpr std::size_t kLimit = 1023;
-        std::string value = "Fallout4 - Animations.ba2";   // Fallout4_Default.ini
-        for (const char* name : { "Fallout4Custom.ini", "Fallout4.ini" }) {
-            bool found = false;
-            std::string v = IniValue(iniDir / name, "Archive", "sResourceArchiveList2", found);
-            if (found) {
-                value = v;
-                break;
-            }
-        }
-        return value.size() >= kLimit ? 0 : kLimit - value.size();
-    }
-
-    bool WriteIniValue(const fs::path& file, const std::string& section, const std::string& key, const std::string& value)
-    {
-        std::vector<std::string> lines;
+        // Resolve the install and point the shared core at it.
+        struct Resolved
         {
-            std::ifstream in(file, std::ios::binary);
-            std::string line;
-            while (std::getline(in, line)) {
-                if (!line.empty() && line.back() == '\r')
-                    line.pop_back();
-                lines.push_back(line);
-            }
-        }
+            fs::path gamePath;
+            fs::path outputDir;
+            std::vector<fs::path> roots;
+            SetupPaths paths;
+        };
 
-        std::string current;
-        int sectionEnd = -1;
-        bool done = false;
-        for (std::size_t i = 0; i < lines.size() && !done; ++i) {
-            const std::string t = trim(lines[i]);
-            if (!t.empty() && t.front() == '[' && t.back() == ']') {
-                current = t.substr(1, t.size() - 2);
-                continue;
-            }
-            if (!iequals(current, section))
-                continue;
-            sectionEnd = static_cast<int>(i);
-            const auto eq = t.find('=');
-            if (eq != std::string::npos && t[0] != ';' && iequals(trim(t.substr(0, eq)), key)) {
-                lines[i] = key + "=" + value;
-                done = true;
-            }
-        }
-        if (!done) {
-            int headerAt = -1;
-            for (std::size_t i = 0; i < lines.size(); ++i)
-                if (iequals(trim(lines[i]), "[" + section + "]"))
-                    headerAt = static_cast<int>(i);
-            if (headerAt < 0) {
-                if (!lines.empty() && !trim(lines.back()).empty())
-                    lines.push_back("");
-                lines.push_back("[" + section + "]");
-                lines.push_back(key + "=" + value);
+        bool Resolve(const Config& cfg, Resolved& r, std::string& error)
+        {
+            const fs::path docs = cfg.documentsFallout4;
+            if (cfg.kind == InstallKind::ModOrganizer2) {
+                mo2::Setup setup;
+                error = mo2::Load(cfg.mo2Instance, setup);
+                if (!error.empty())
+                    return false;
+                const std::string profile = cfg.mo2Profile.empty() ? setup.selectedProfile : cfg.mo2Profile;
+                r.gamePath = setup.gamePath;
+                r.roots = mo2::DataRoots(setup, profile);
+                const fs::path profileDir = setup.profilesPath / fs::u8path(profile);
+                r.paths.pluginsTxt = mo2::PluginsTxt(setup, profile);
+                r.paths.loadorderTxt = profileDir / "loadorder.txt";
+                const fs::path iniDir = mo2::ProfileIniDir(setup, profile).empty() ? docs : profileDir;
+                r.paths.customIni = iniDir / "Fallout4Custom.ini";
+                r.paths.baseIni = iniDir / "Fallout4.ini";
+                r.paths.pluginTargetDir = setup.overwritePath;   // wins over every mod
             }
             else {
-                const int at = std::max(headerAt, sectionEnd) + 1;
-                lines.insert(lines.begin() + at, key + "=" + value);
+                if (cfg.gamePath.empty()) {
+                    error = "Set the Fallout 4 folder.";
+                    return false;
+                }
+                r.gamePath = cfg.gamePath;
+                r.roots = { cfg.gamePath / "Data" };
+                r.paths.pluginsTxt = cfg.localAppData / "Fallout4" / "plugins.txt";
+                r.paths.loadorderTxt = cfg.localAppData / "Fallout4" / "loadorder.txt";
+                r.paths.customIni = docs / "Fallout4Custom.ini";
+                r.paths.baseIni = docs / "Fallout4.ini";
+                r.paths.pluginTargetDir = cfg.gamePath / "Data";
             }
-        }
+            r.paths.cccFile = r.gamePath / "Fallout4.ccc";
 
-        std::error_code ec;
-        fs::create_directories(file.parent_path(), ec);
-        std::ofstream out(file, std::ios::binary | std::ios::trunc);
-        for (const auto& l : lines)
-            out << l << "\r\n";
-        return static_cast<bool>(out);
+            std::error_code ec;
+            if (!fs::is_regular_file(r.gamePath / "Data" / "Fallout4.esm", ec)) {
+                error = "Fallout4.esm not found in " + (r.gamePath / "Data").u8string();
+                return false;
+            }
+            if (!fs::is_regular_file(r.paths.pluginsTxt, ec)) {
+                error = "plugins.txt not found: " + r.paths.pluginsTxt.u8string();
+                return false;
+            }
+            r.outputDir = cfg.outputDir.empty() ? DefaultOutputDir(cfg) : cfg.outputDir;
+
+            SetGameRootOverride(r.gamePath);
+            SetDataRoots(r.roots);
+            SetMultiplexerDirOverride(r.outputDir);
+            ResetScannerCaches();
+
+            // Settings the game would read (the winning copies under MO2).
+            std::vector<fs::path> whitelist;
+            for (const auto& rel : { kMultiplexerRel / "protected_plugins.json",
+                                     kMultiplexerRel / "extern" / "Whitelist" / "protected_plugins.json" })
+                if (fs::path p = ResolveDataPath(rel); !p.empty())
+                    whitelist.push_back(p);
+            if (whitelist.empty())
+                whitelist.push_back(r.outputDir / "protected_plugins.json");
+            SetProtectedPluginWhitelistPaths(whitelist);
+            LoadProtectedPluginWhitelist();
+            g_debugLogging = false;
+            g_autoRoute = true;
+            g_csvPath = (r.outputDir / "loadorder_mapped_filtered_clean.csv").u8string();
+            if (fs::path ini = ResolveDataPath(kMultiplexerRel / "multiplexer.ini"); !ini.empty()) {
+                bool found = false;
+                const std::string v = ReadIniValue(ini, "General", "bAutoRoute", &found);
+                g_autoRoute = !found || v != "0";
+            }
+            return true;
+        }
+    }
+
+    SetupPaths ResolveSetupPaths(const Config& cfg, std::string& error)
+    {
+        Resolved r;
+        Resolve(cfg, r, error);
+        return r.paths;
+    }
+
+    SetupCheck CurrentSetupStatus(const Config& cfg, std::string& error)
+    {
+        Resolved r;
+        if (!Resolve(cfg, r, error))
+            return {};
+        return CheckSetup(r.paths, true);
+    }
+
+    ApplyResult ApplySetup(const Config& cfg)
+    {
+        ApplyResult a;
+        Resolved r;
+        if (!Resolve(cfg, r, a.error))
+            return a;
+        a.outcome = RunSetup(r.paths, "CSV Builder", "1.3.0");
+        a.ok = a.outcome.ok && a.outcome.installed;
+        if (!a.ok)
+            a.error = a.outcome.error.empty() ? "setup did not complete" : a.outcome.error;
+        return a;
+    }
+
+    std::string RestoreOriginal(const Config& cfg)
+    {
+        Resolved r;
+        std::string error;
+        if (!Resolve(cfg, r, error))
+            return error;
+        return RestoreSetup(r.paths);
     }
 
     Preview RunPreview(const Config& cfg)
     {
         Preview pv;
-
-        // ---- Resolve the install --------------------------------------
-        fs::path gamePath = cfg.gamePath;
-        fs::path pluginsTxt;
-        fs::path iniDir = cfg.documentsFallout4;
-        std::vector<fs::path> roots;
-
-        if (cfg.kind == InstallKind::ModOrganizer2) {
-            mo2::Setup setup;
-            std::string err = mo2::Load(cfg.mo2Instance, setup);
-            if (!err.empty()) {
-                pv.error = err;
-                return pv;
-            }
-            const std::string profile = cfg.mo2Profile.empty() ? setup.selectedProfile : cfg.mo2Profile;
-            gamePath = setup.gamePath;
-            roots = mo2::DataRoots(setup, profile);
-            pluginsTxt = mo2::PluginsTxt(setup, profile);
-            if (fs::path local = mo2::ProfileIniDir(setup, profile); !local.empty())
-                iniDir = local;
-        }
-        else {
-            if (gamePath.empty()) {
-                pv.error = "Set the Fallout 4 folder.";
-                return pv;
-            }
-            roots = { gamePath / "Data" };
-            pluginsTxt = cfg.localAppData / "Fallout4" / "plugins.txt";
-        }
-
-        std::error_code ec;
-        if (!fs::is_regular_file(gamePath / "Data" / "Fallout4.esm", ec)) {
-            pv.error = "Fallout4.esm not found in " + (gamePath / "Data").u8string();
+        Resolved res;
+        if (!Resolve(cfg, res, pv.error))
             return pv;
-        }
-        if (!fs::is_regular_file(pluginsTxt, ec)) {
-            pv.error = "plugins.txt not found: " + pluginsTxt.u8string();
-            return pv;
-        }
+        pv.outputDir = res.outputDir;
+        pv.pluginsTxt = res.paths.pluginsTxt;
+        pv.dataRoots = res.roots;
 
-        pv.outputDir = cfg.outputDir.empty() ? DefaultOutputDir(cfg) : cfg.outputDir;
-        pv.pluginsTxt = pluginsTxt;
-        pv.dataRoots = roots;
-
-        // ---- Point the shared core at this install ----------------------
-        SetGameRootOverride(gamePath);
-        SetDataRoots(roots);
-        SetMultiplexerDirOverride(pv.outputDir);
-        ResetScannerCaches();
-
-        std::vector<fs::path> whitelist;
-        for (const auto& rel : { kMultiplexerRel / "protected_plugins.json",
-                                 kMultiplexerRel / "extern" / "Whitelist" / "protected_plugins.json" })
-            if (fs::path p = ResolveDataPath(rel); !p.empty())
-                whitelist.push_back(p);
-        if (whitelist.empty())
-            whitelist.push_back(pv.outputDir / "protected_plugins.json");
-        SetProtectedPluginWhitelistPaths(whitelist);
-        LoadProtectedPluginWhitelist();
+        // Flag state (also builds the load order as arranged before setup).
+        pv.setup = CheckSetup(res.paths, true);
         Identity_Initialize();
 
         LoadOrder& lo = GetLoadOrder();
         LoadOrderSources src;
-        src.pluginsTxt = pluginsTxt;
-        src.cccFile = gamePath / "Fallout4.ccc";
+        src.pluginsTxt = res.paths.pluginsTxt;
+        src.cccFile = res.paths.cccFile;
+        src.forceActive = pv.setup.state.compiledPlugins;
         lo.Build(src);
 
         // ---- Same routing + planning as the DLL, written nowhere -------
@@ -238,7 +217,7 @@ namespace builder
         pv.dummiesInstalled = route.activeDummies;
 
         CompileOptions opt;
-        opt.archiveBudget = pv.archiveBudget = ArchiveBudgetFromIni(iniDir);
+        opt.archiveBudget = pv.archiveBudget = SetupArchiveBudget(res.paths);
         opt.dryRun = true;
         CompileResult plan = CompileRoutedPlugins(slot, routes, opt);
 
@@ -275,7 +254,7 @@ namespace builder
                 row.newRecords = p->second->newRecords;
                 row.overrides = p->second->overrides;
                 row.status = p->second->compiled ? Status::Compiles : Status::Stays;
-                row.reason = p->second->compiled ? "compiled at launch" : p->second->reason;
+                row.reason = p->second->compiled ? "compiled into its dummy plugin" : p->second->reason;
                 if (p->second->compiled) {
                     ++pv.compiled;
                     pv.compiledFull += e.isLight ? 0 : 1;
@@ -307,54 +286,6 @@ namespace builder
             pv.activePlugins, pv.compiled, pv.dummiesUsed);
         pv.ok = true;
         return pv;
-    }
-
-    std::string WriteRoutingFiles(const Preview& pv, bool useInGame)
-    {
-        if (pv.outputDir.empty())
-            return "No output folder.";
-        std::error_code ec;
-        fs::create_directories(pv.outputDir, ec);
-
-        // CSV, same format csvbuilder.exe always wrote.
-        {
-            std::ofstream csv(pv.outputDir / "loadorder_mapped_filtered_clean.csv", std::ios::binary | std::ios::trunc);
-            if (!csv)
-                return "Could not write " + (pv.outputDir / "loadorder_mapped_filtered_clean.csv").u8string();
-            csv << "\"DummySlot\",\"Virtual_ID\",\"Category\",\"Mods\"\r\n";
-            for (const auto& r : pv.compiledRoutes) {
-                std::string mods;
-                for (std::size_t i = 0; i < r.sourceMods.size(); ++i) {
-                    std::string m = r.sourceMods[i];
-                    for (std::size_t q = 0; (q = m.find('"', q)) != std::string::npos; q += 2)
-                        m.insert(q, "\"");
-                    mods += (i ? ", " : "") + m;
-                }
-                csv << "\"" << r.dummyPlugin << "\",\"" << r.virtualID << "\",\"" << r.category << "\",\"" << mods << "\"\r\n";
-            }
-        }
-
-        // slot.cfg
-        {
-            std::ofstream cfg(pv.outputDir / "slot.cfg", std::ios::binary | std::ios::trunc);
-            if (!cfg)
-                return "Could not write slot.cfg";
-            cfg << "# Written by the aSWMultiplexer CSV Builder\r\nfileIndex = 0xF0\r\nmodules = ";
-            bool first = true;
-            for (const auto& r : pv.compiledRoutes)
-                for (const auto& m : r.sourceMods) {
-                    cfg << (first ? "" : ",") << m;
-                    first = false;
-                }
-            cfg << "\r\n\r\n[Aliases]\r\n";
-            for (const auto& r : pv.compiledRoutes)
-                for (const auto& m : r.sourceMods)
-                    cfg << m << "=" << r.dummyPlugin << "\r\n";
-        }
-
-        if (useInGame && !WriteIniValue(pv.outputDir / "multiplexer.ini", "General", "bAutoRoute", "0"))
-            return "Could not update multiplexer.ini";
-        return {};
     }
 
     std::string SetProtected(const Preview& pv, const std::string& plugin, bool isProtected)

@@ -28,10 +28,24 @@ bool iends_with(const std::string& name, const std::string& suffix);
 // started from a shortcut) do not set the CWD to the game folder, which made
 // the previous hard-coded relative "Data\\..." paths fail silently.
 // ----------------------------------------------------------------------------
+std::filesystem::path LocalAppDataDir();     // %LOCALAPPDATA%
 std::filesystem::path GameRootDir();        // <game folder> (contains Fallout4.exe)
 std::filesystem::path DataDir();            // ...\Fallout 4\Data
 std::filesystem::path MultiplexerDir();     // ...\Data\F4SE\Plugins\Multiplexer (created on demand)
 std::filesystem::path MultiplexerFile(const char* fileName);
+
+// ----------------------------------------------------------------------------
+// Small INI helpers (own parser: same result in game, in the CSV Builder and
+// in tests; GetPrivateProfileString resolves relative paths differently).
+// ----------------------------------------------------------------------------
+std::string ReadIniValue(const std::filesystem::path& file, const std::string& section, const std::string& key, bool* found = nullptr);
+bool WriteIniValue(const std::filesystem::path& file, const std::string& section, const std::string& key, const std::string& value);
+bool RemoveIniValue(const std::filesystem::path& file, const std::string& section, const std::string& key);
+
+// Write a file via a temporary + rename so a crash never leaves half a file.
+bool WriteFileAtomic(const std::filesystem::path& file, const std::string& content);
+bool CopyFileAtomic(const std::filesystem::path& from, const std::filesystem::path& to);
+std::string ReadWholeFile(const std::filesystem::path& file);
 
 // Overrides for tools that run outside the game (CSV Builder GUI). In the
 // game none of these are set and the defaults above apply.

@@ -22,6 +22,7 @@ run() { # name exe
 
 $CXX -o "$OUT/t_pipeline" "$HERE/test_pipeline.cpp" $CORE_SRC -lz && run pipeline "$OUT/t_pipeline"
 $CXX -o "$OUT/t_compiler" "$HERE/test_compiler.cpp" $CORE_SRC -lz && run compiler "$OUT/t_compiler"
+$CXX -o "$OUT/t_setup" "$HERE/test_setup.cpp" $CORE_SRC -lz && run setup "$OUT/t_setup"
 $CXX -I"$GUI" -o "$OUT/t_builder" "$HERE/test_builder.cpp" "$GUI/mo2.cpp" "$GUI/builder.cpp" $CORE_SRC -lz && run builder "$OUT/t_builder"
 
 if command -v x86_64-w64-mingw32-g++-posix >/dev/null; then
@@ -29,7 +30,7 @@ if command -v x86_64-w64-mingw32-g++-posix >/dev/null; then
   $MW -shared -I"$CORE" -o "$OUT/aSWMultiplexer.dll" "$CORE"/*.cpp -lz -lshell32 -lole32
   $MW -I"$CORE" -o "$OUT/Fallout4.exe" "$HERE/win_host.cpp"
   x86_64-w64-mingw32-windres "$GUI/app.rc" -O coff -o "$OUT/app.res"
-  GUI_CORE="autoroute compiler config csv csv_loader diagnostics identity loadorder log mapping scanner utils"
+  GUI_CORE="autoroute compiler config csv csv_loader diagnostics identity loadorder log mapping scanner setup utils"
   $MW -mwindows -DUNICODE -D_UNICODE -I"$GUI" -I"$CORE" -o "$OUT/csvbuilder_gui.exe" \
       "$GUI"/main.cpp "$GUI"/builder.cpp "$GUI"/mo2.cpp "$GUI"/gui_globals.cpp \
       $(for f in $GUI_CORE; do echo "$CORE/$f.cpp"; done) "$OUT/app.res" \

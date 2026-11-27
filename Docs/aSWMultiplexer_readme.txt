@@ -12,44 +12,64 @@ It is designed for:
 - Advanced users who want automated record extraction and mapping
 The plugin runs silently and safely, requiring no user interaction unless you choose to customize it via the included multiplexer.ini.
 
-⚙ How it works (1.3.0: launch-time compiler)
-aSWMultiplexer is the RUNTIME alternative to Fallout 4 Multiplexer Renewed:
-there is no separate build step. At every launch (only when your mod list
-changed - otherwise the previous build is reused in a fraction of a second):
+⚙ How it works (1.3.0)
+aSWMultiplexer is the RUNTIME alternative to Fallout 4 Multiplexer Renewed.
+It supports two ways of setting up, with the same result:
 
-1. It reads your active load order (plugins.txt + Creation Club).
-2. It routes each plugin to a Dummy_*.esp of its category and checks whether
-   the plugin can be compiled exactly. Plugins that cannot stay in your load
-   order untouched, with the reason in Multiplexer_Status.txt:
-   - other record types than KYWD / ARMO / WEAP / LVLI, scripts (VMAD),
-     conditions, unknown subrecords, localized plugins, MCM configs naming it,
-     F4SE DLLs naming it, worldspace content, protected_plugins.json;
-   - another plugin that stays uses it as a master;
-   - compiling it would change which plugin wins a record;
-   - its BA2 archives do not fit in the game's archive list.
-3. It compiles the rest into the Dummy plugins: new records get new FormIDs
-   (kept stable between launches in FormMap.tsv), overrides keep theirs, and
-   every reference is rewritten.
-4. It serves the game the compiled Dummy plugins, a plugins.txt where the
-   compiled plugins are switched off and the used Dummy plugins switched on
-   (at the end of the load order), and an archive list that still loads the
-   compiled plugins' BA2s.
+1. CSV Builder (preferred)
+   Run Tools\csvbuilder_gui.exe, Scan, then "Apply setup". Everything is
+   prepared before the game starts, and the game finds a completed setup
+   and does nothing at launch.
 
-Your own files are never changed: plugins.txt, the mods and the INIs on disk
-stay as they are. Remove the DLL and everything is back to normal.
+2. Runtime fallback (plug and play)
+   Just install the mod and start the game. During startup the plugin looks
+   for a completed setup; if there is none it performs the setup itself and
+   then lets the game continue.
 
-It uses no game addresses (it only wraps Fallout4.exe's own CreateFile /
-GetPrivateProfileString imports, the technique proven by Multiplexer
-Renewed's Archive Loader), so there is nothing to configure.
+A setup:
+  - routes each plugin to a Dummy_*.esp of its category and writes the CSV
+    data (loadorder_mapped_filtered_clean.csv, slot.cfg);
+  - compiles every plugin that can be reproduced exactly into the Dummy
+    plugins (new records get new FormIDs, kept stable in FormMap.tsv;
+    overrides keep theirs; references are rewritten);
+  - updates plugins.txt (compiled plugins off, used Dummy plugins on, at the
+    end) and loadorder.txt;
+  - adds the compiled plugins' BA2 archives to sResourceArchiveList2 in
+    Fallout4Custom.ini so their assets still load;
+  - records the result in setup_state.ini.
+
+Plugins that cannot be compiled exactly stay in your load order untouched,
+with the reason shown in the CSV Builder and Multiplexer_Status.txt (other
+record types than KYWD / ARMO / WEAP / LVLI, scripts, conditions, localized
+plugins, MCM configs or F4SE DLLs naming them, worldspace content, another
+plugin that stays uses them as a master, compiling would change which plugin
+wins a record, or their archives do not fit the archive list).
+
+🚩 Setup flag (setup_state.ini)
+Kept in Data\F4SE\Plugins\Multiplexer (MO2: the overwrite folder). It holds
+a setup VERSION, the method (CSV Builder / Runtime), the date, a fingerprint
+of the mod list, and what was compiled and installed. At each launch:
+  - completed, current version, mod list unchanged, files in place
+        -> the plugin does nothing;
+  - not done / made by an older version / mod list changed / plugins.txt
+    reverted by a mod manager -> the setup runs again (bAutoSetup=1);
+  - restored with the CSV Builder -> nothing happens until you Apply again.
+Future updates raise the setup version, so existing setups are rebuilt
+automatically without rerunning the CSV Builder.
+
+Backups of plugins.txt, loadorder.txt and Fallout4Custom.ini are kept in
+Multiplexer\Backup. "Restore original" in the CSV Builder undoes everything.
 
 ⚠ Saves: compiled records have new FormIDs. Start a NEW GAME after the first
-build and keep FormMap.tsv (it keeps FormIDs stable when you add mods later).
+setup and keep FormMap.tsv (it keeps FormIDs stable when you add mods later).
 
 🗂 Mod Organizer 2
-Works out of the box: MO2's virtual file system sits below the redirected
-calls. Generated files (Compiled\, FormMap.tsv, reports) land in MO2's
-overwrite folder; you can move them into a mod of their own. Do not let other
-tools rewrite plugins.txt while the game starts.
+The CSV Builder sets up the selected MO2 profile directly: the profile's
+plugins.txt and loadorder.txt, its own INIs if the profile uses them, and the
+compiled Dummy plugins in the overwrite folder (they win over the mod's empty
+copies, the mod itself is never changed). Close MO2 before Apply setup.
+In game, MO2's virtual Data folder is used. If MO2 writes its own plugin list
+back over plugins.txt, the plugin notices at the next launch and repairs it.
 
 🖥 CSV Builder (GUI)
 Tools\csvbuilder_gui.exe shows, BEFORE you start the game, exactly what the
@@ -60,10 +80,11 @@ plugin will do with your setup:
 - Standalone / Vortex / manual: the Fallout 4 folder is detected from the
   registry or your Steam libraries.
 - Every plugin with its load index, category, new/override record counts, the
-  Dummy plugin it goes to, and "Compiled at launch" or why it stays.
+  Dummy plugin it goes to, and "Compiled by setup" or why it stays.
 - Tick a plugin to protect it (protected_plugins.json).
-- "Write CSV + slot.cfg" pins this routing; "Use this routing in game" sets
-  bAutoRoute=0 so the game uses exactly that routing.
+- "Apply setup" performs the setup now; "Restore original" undoes it.
+- The status line shows the setup flag: who set up, when, which version, and
+  whether the game will do anything at the next launch.
 
 🧱 Base Collection Requirement (StoryWealth)
 aSWMultiplexer is designed to operate on top of a stable base collection, such as StoryWealth.

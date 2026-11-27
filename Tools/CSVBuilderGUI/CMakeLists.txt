@@ -21,6 +21,7 @@ add_executable(csvbuilder_gui WIN32
     ${CORE}/log.cpp
     ${CORE}/mapping.cpp
     ${CORE}/scanner.cpp
+    ${CORE}/setup.cpp
     ${CORE}/utils.cpp
     ${ZLIB_SOURCES}
 )

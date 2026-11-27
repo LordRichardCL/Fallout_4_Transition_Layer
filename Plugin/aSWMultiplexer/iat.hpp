@@ -46,6 +46,5 @@ bool FileRedirectsInstalled();
 // The value appended to sResourceArchiveList2 (", a.ba2, b.ba2"), exposed for tests.
 std::string ArchiveListSuffix();
 
-// Characters still free in sResourceArchiveList2, read the way the game reads it
-// (Fallout4Custom.ini, then Fallout4.ini in Documents\\My Games\\Fallout4).
-std::size_t ArchiveListBudget();
+// Documents\\My Games\\Fallout4 (where the game reads its INIs).
+std::filesystem::path DocumentsFallout4Dir();

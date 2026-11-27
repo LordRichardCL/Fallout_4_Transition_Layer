@@ -16,6 +16,7 @@
 #include "autoroute.hpp"
 #include "compiler.hpp"
 #include "iat.hpp"
+#include "setup.hpp"
 #include "f4se_abi.hpp"
 #include "F4SE_Types.h"
 
@@ -52,7 +53,10 @@ static f4se_abi::PluginHandle g_pluginHandle = f4se_abi::kPluginHandleInvalid;
 static AutoRouteSummary g_routeSummary;
 static bool g_pipelineRan = false;
 static bool g_pluginsTxtRead = false;
-static CompileResult g_compile;
+namespace fs = std::filesystem;
+static SetupCheck g_setupCheck;
+static bool g_setupRan = false;
+static SetupOutcome g_setupOutcome;
 static std::string g_redirectError;
 static bool g_gameDataReady = false;
 
@@ -221,73 +225,82 @@ static void WriteStatusReport(const char* phase)
 
     // Routing
     out << "\n[Routing]  " << (g_autoRoute ? "automatic" : "CSV + slot.cfg") << "\n";
-    if (g_autoRoute && !g_compile.fromCache) {
-        out << "  Plugins considered:        " << g_routeSummary.considered << "\n";
-        out << "  Routed into dummies:       " << g_routeSummary.routed << "\n";
-        out << "  Kept (worldspace):         " << g_routeSummary.worldspace << "\n";
-        out << "  Kept (protected / DLL):    " << g_routeSummary.protectedOrSystem << "\n";
-        out << "  Kept (nothing to map):     " << g_routeSummary.nothingToMap << "\n";
-        out << "  Kept (no dummy available): " << g_routeSummary.noDummyAvailable << "\n";
-        if (g_routeSummary.noDummyAvailable)
+    if (g_autoRoute && g_setupRan) {
+        out << "  Plugins considered:        " << g_setupOutcome.routing.considered << "\n";
+        out << "  Routed into dummies:       " << g_setupOutcome.routing.routed << "\n";
+        out << "  Kept (worldspace):         " << g_setupOutcome.routing.worldspace << "\n";
+        out << "  Kept (protected / DLL):    " << g_setupOutcome.routing.protectedOrSystem << "\n";
+        out << "  Kept (nothing to map):     " << g_setupOutcome.routing.nothingToMap << "\n";
+        out << "  Kept (no dummy available): " << g_setupOutcome.routing.noDummyAvailable << "\n";
+        if (g_setupOutcome.routing.noDummyAvailable)
             todo.push_back("Install a Dummy plugin for every category listed as missing in Multiplexer.log.");
-    }
-    else if (g_compile.fromCache) {
-        out << "  (unchanged since the last launch - previous build reused)\n";
     }
 
     if (g_compileMode) {
-        // Launch-time compiler
-        out << "\n[Launch-time compiler]\n";
-        out << "  Build: " << (g_compile.fromCache ? "reused (nothing changed)" : (g_pipelineRan ? "compiled this launch" : "not run")) << "\n";
-        std::size_t compiled = g_compile.compiledPlugins.size();
-        out << "  Plugins compiled: " << compiled << " into " << g_compile.outputs.size() << " dummy plugin(s)";
-        if (compiled > g_compile.outputs.size())
-            out << "  -> " << (compiled - g_compile.outputs.size()) << " load-order slot(s) freed";
+        const SetupState st = LoadSetupState();
+        out << "\n[Setup]\n";
+        out << "  State at launch: " << SetupNeedText(g_setupCheck.need);
+        if (!g_setupCheck.detail.empty())
+            out << " (" << g_setupCheck.detail << ")";
         out << "\n";
-        for (const auto& o : g_compile.outputs) {
-            out << "    " << o.dummy << " (" << o.records << " records) <- ";
-            for (std::size_t i = 0; i < o.sources.size(); ++i)
-                out << (i ? ", " : "") << o.sources[i];
-            out << "\n";
-        }
-        std::size_t staying = 0;
-        for (const auto& p : g_compile.plan)
-            staying += p.compiled ? 0 : 1;
-        if (staying) {
-            out << "  Plugins that stay in the load order (" << staying << "):\n";
-            std::size_t shown = 0;
-            for (const auto& p : g_compile.plan) {
-                if (p.compiled)
-                    continue;
-                if (++shown > 60 && !g_debugLogging) {
-                    out << "    ... (see Multiplexer.log for the rest)\n";
-                    break;
+        out << "  This launch: " << (g_setupRan ? (g_setupOutcome.installed ? "setup performed by the plugin (runtime fallback)"
+                                                                            : "setup attempted, files could not be written")
+                                                : "nothing to do") << "\n";
+        out << "  Setup flag: version " << st.version << " (current " << kSetupVersion << "), "
+            << (st.completed ? "completed" : (st.suspended ? "suspended (restored)" : "not completed"));
+        if (!st.method.empty())
+            out << " by " << st.method << " on " << st.timestamp;
+        out << "\n";
+
+        out << "  Plugins compiled: " << st.compiledPlugins.size() << " into " << st.installedDummies.size() << " dummy plugin(s)";
+        if (st.compiledPlugins.size() > st.installedDummies.size())
+            out << "  -> " << (st.compiledPlugins.size() - st.installedDummies.size()) << " load-order slot(s) freed";
+        out << "\n";
+        for (const auto& d : st.installedDummies)
+            out << "    " << d << "\n";
+        if (!st.addedArchives.empty())
+            out << "  Archives added to sResourceArchiveList2 (Fallout4Custom.ini): " << st.addedArchives.size() << "\n";
+
+        if (g_setupRan) {
+            std::size_t staying = 0;
+            for (const auto& p : g_setupOutcome.compile.plan)
+                staying += p.compiled ? 0 : 1;
+            if (staying) {
+                out << "  Plugins that stay in the load order (" << staying << "):\n";
+                std::size_t shown = 0;
+                for (const auto& p : g_setupOutcome.compile.plan) {
+                    if (p.compiled)
+                        continue;
+                    if (++shown > 60 && !g_debugLogging) {
+                        out << "    ... (see Multiplexer.log for the rest)\n";
+                        break;
+                    }
+                    out << "    " << p.plugin << ": " << p.reason << "\n";
                 }
-                out << "    " << p.plugin << ": " << p.reason << "\n";
+            }
+            if (!g_setupOutcome.error.empty()) {
+                out << "  ERROR: " << g_setupOutcome.error << "\n";
+                todo.push_back("Setup could not finish: " + g_setupOutcome.error + ". Run the CSV Builder, "
+                               "or check that the game folder and Documents\\My Games\\Fallout4 are writable.");
             }
         }
-        if (!g_compile.error.empty()) {
-            out << "  ERROR: " << g_compile.error << "\n";
-            todo.push_back("The compiler reported an error - see Multiplexer.log.");
-        }
-        if (!g_compile.archives.empty())
-            out << "  Archives kept loading through the archive list: " << g_compile.archives.size() << "\n";
+        if (g_setupCheck.need == SetupNeed::Suspended)
+            todo.push_back("Setup was undone with the CSV Builder. Use \"Apply setup\" there (or delete setup_state.ini) to set up again.");
+        if (!g_autoSetup && g_setupCheck.need != SetupNeed::None && g_setupCheck.need != SetupNeed::Suspended)
+            todo.push_back("Setup is needed (" + std::string(SetupNeedText(g_setupCheck.need)) +
+                           ") and bAutoSetup=0: run the CSV Builder.");
 
-        out << "\n[File redirection]  " << (FileRedirectsInstalled() ? "active" : "NOT active") << "\n";
-        if (!g_redirectError.empty()) {
-            out << "  " << g_redirectError << "\n";
-            todo.push_back("File redirection failed: " + g_redirectError);
+        if (FileRedirectsInstalled()) {
+            out << "\n[Emergency file serving]  active for this launch (setup files could not be written)\n";
+            const RedirectStats rs = GetRedirectStats();
+            out << "  Compiled plugins opened by the game: " << rs.pluginOpens
+                << "   plugins.txt served: " << rs.pluginsTxtOpens
+                << "   archive list extended: " << rs.archiveListReads << "\n";
+            if (g_gameDataReady && rs.pluginOpens == 0)
+                todo.push_back("The game did not load the compiled plugins. Start it through F4SE.");
         }
-        const RedirectStats rs = GetRedirectStats();
-        out << "  Compiled plugins opened by the game: " << rs.pluginOpens
-            << "   plugins.txt served: " << rs.pluginsTxtOpens
-            << "   archive list extended: " << rs.archiveListReads << "\n";
-        if (rs.archiveListTooLong)
-            todo.push_back("The game's archive list was too long to add the compiled plugins' archives; "
-                           "shorten sResourceArchiveList2 in Fallout4Custom.ini.");
-        if (g_gameDataReady && !g_compile.outputs.empty() && rs.pluginOpens == 0)
-            todo.push_back("The game did not load the compiled plugins. Start it through F4SE (f4se_loader.exe or "
-                           "your mod manager's F4SE entry) and check that no other tool rewrites plugins.txt at launch.");
+        if (!g_redirectError.empty())
+            todo.push_back("File serving failed: " + g_redirectError);
     }
     else {
         // Hook
@@ -424,63 +437,76 @@ bool F4SEPlugin_Query(const F4SEInterface* f4se, PluginInfo* info)
 // rather than returning false after code has already been patched.
 // ============================================================================
 
-// Launch-time compiler pipeline (sMode=compile, default). Uses no game
-// addresses: only Fallout4.exe's own kernel32 imports are wrapped.
-static void RunCompilePipeline()
+// Setup pipeline (sMode=compile, default).
+//
+// The CSV Builder is the preferred way to set up; this is the runtime
+// fallback. A completed, current setup whose mod list is unchanged means
+// there is nothing to do: no compile, no file writes, no hooks.
+static SetupPaths InGameSetupPaths()
 {
-    STEP("[Step 1/4] Resolving load order...");
-    g_pluginsTxtRead = GetLoadOrder().Build();
-    if (!g_pluginsTxtRead) {
-        STEP("ERROR: plugins.txt could not be read - nothing can be compiled.");
-        return;
-    }
-    if (g_debugLogging)
-        GetLoadOrder().DumpToLog();
+    SetupPaths p;
+    const fs::path appData = LocalAppDataDir() / "Fallout4";
+    p.pluginsTxt = appData / "plugins.txt";
+    p.loadorderTxt = appData / "loadorder.txt";
+    const fs::path docs = DocumentsFallout4Dir();
+    p.customIni = docs / "Fallout4Custom.ini";
+    p.baseIni = docs / "Fallout4.ini";
+    p.pluginTargetDir = DataDir();
+    p.cccFile = GameRootDir() / "Fallout4.ccc";
+    return p;
+}
 
-    const std::size_t budget = ArchiveListBudget();
-    const std::string fingerprint = ComputeCompileFingerprint() + "-" + std::to_string(budget);
+static void RunSetupPipeline()
+{
+    const SetupPaths paths = InGameSetupPaths();
 
-    if (LoadCachedCompile(fingerprint, g_compile)) {
-        STEP("[Step 2/4] Nothing changed since the last launch - reusing the compiled plugins.");
-    }
-    else {
-        STEP("[Step 2/4] Routing plugins...");
-        Identity_Initialize();
-        if (g_autoRoute) {
-            g_routeSummary = BuildAutoRouting(g_slot, g_csvSlots, true);
-        }
-        else if (!load_csv_slots(g_csvPath, g_csvSlots) || !load_slot_config(g_slot)) {
-            STEP("ERROR: bAutoRoute=0 but the CSV / slot.cfg could not be read.");
-            return;
-        }
+    STEP("[Step 1/2] Checking setup state...");
+    g_setupCheck = CheckSetup(paths, g_verifySetup);
+    g_pluginsTxtRead = !GetLoadOrder().Entries().empty() || g_setupCheck.need == SetupNeed::NotDone;
+    STEP(std::string("Setup: ") + SetupNeedText(g_setupCheck.need) +
+        (g_setupCheck.detail.empty() ? "" : " (" + g_setupCheck.detail + ")") + ".");
 
-        STEP("[Step 3/4] Compiling routed plugins into the dummy plugins...");
-        CompileOptions opt;
-        opt.archiveBudget = budget;
-        g_compile = CompileRoutedPlugins(g_slot, g_csvSlots, opt);
-        if (g_compile.ok)
-            SaveCompileFingerprint(fingerprint, g_compile);
-
-        // Records are no longer needed once compiled.
-        g_slot.modules.clear();
-        g_slot.modules.shrink_to_fit();
-    }
-    STEP("Compiled " + std::to_string(g_compile.compiledPlugins.size()) + " plugins into " +
-        std::to_string(g_compile.outputs.size()) + " dummy plugins.");
-
-    STEP("[Step 4/4] Installing file redirection...");
-    if (g_compile.outputs.empty()) {
-        STEP("Nothing compiled - the game loads your load order unchanged.");
+    if (g_setupCheck.need == SetupNeed::None) {
+        STEP("Setup done by " + g_setupCheck.state.method + " on " + g_setupCheck.state.timestamp + " - nothing to do.");
         g_pipelineRan = true;
         return;
     }
-    RedirectConfig rc;
-    for (const auto& o : g_compile.outputs)
-        rc.plugins.emplace_back(to_lower(o.dummy), o.file);
-    rc.pluginsTxt = g_compile.pluginsTxt;
-    rc.archives = g_compile.archives;
-    if (!InstallFileRedirects(rc, g_redirectError))
-        STEP("WARNING: " + g_redirectError);
+    if (g_setupCheck.need == SetupNeed::Suspended) {
+        STEP("Setup was undone with the CSV Builder - not setting up again.");
+        g_pipelineRan = true;
+        return;
+    }
+    if (!g_autoSetup) {
+        STEP("bAutoSetup=0 - run the CSV Builder to set up.");
+        g_pipelineRan = true;
+        return;
+    }
+
+    STEP("[Step 2/2] Performing setup (runtime fallback)...");
+    char version[32];
+    std::snprintf(version, sizeof(version), "%d.%d.%d", ASWMX_VERSION_MAJOR, ASWMX_VERSION_MINOR, ASWMX_VERSION_PATCH);
+    g_setupOutcome = RunSetup(paths, "Runtime", version);
+    g_setupRan = true;
+    g_pluginsTxtRead = !GetLoadOrder().Entries().empty();
+    if (!g_setupOutcome.ok) {
+        STEP("ERROR: setup failed: " + g_setupOutcome.error);
+        return;
+    }
+    STEP("Compiled " + std::to_string(g_setupOutcome.compile.compiledPlugins.size()) + " plugins into " +
+        std::to_string(g_setupOutcome.compile.outputs.size()) + " dummy plugins.");
+
+    if (!g_setupOutcome.installed && !g_setupOutcome.compile.outputs.empty()) {
+        // Could not write the files: serve them for this launch instead.
+        RedirectConfig rc;
+        for (const auto& o : g_setupOutcome.compile.outputs)
+            rc.plugins.emplace_back(to_lower(o.dummy), o.file);
+        rc.pluginsTxt = g_setupOutcome.servedPluginsTxt;
+        rc.archives = g_setupOutcome.compile.archives;
+        if (!InstallFileRedirects(rc, g_redirectError))
+            STEP("WARNING: " + g_redirectError);
+        else
+            STEP("Setup files could not be written - serving them for this launch.");
+    }
     g_pipelineRan = true;
 }
 
@@ -579,7 +605,7 @@ bool F4SEPlugin_Load(const F4SEInterface* f4se)
 
     if (g_scanOnStartup) {
         if (g_compileMode)
-            RunCompilePipeline();
+            RunSetupPipeline();
         else
             RunPipeline();
     }

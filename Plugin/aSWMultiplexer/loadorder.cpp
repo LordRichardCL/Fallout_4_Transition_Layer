@@ -29,15 +29,6 @@ namespace
         "DLCUltraHighResolution.esm",
     };
 
-    fs::path LocalAppDataDir()
-    {
-        wchar_t buf[MAX_PATH * 2] = {};
-        DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, static_cast<DWORD>(std::size(buf)));
-        if (len == 0 || len >= std::size(buf))
-            return {};
-        return fs::path(buf);
-    }
-
     std::string StripLine(std::string line)
     {
         // UTF-8 BOM
@@ -109,12 +100,17 @@ bool LoadOrder::Build(const LoadOrderSources& sources)
         if (in) {
             pluginsTxtRead = true;
             std::string line;
+            std::unordered_set<std::string> forced;
+            for (const auto& f : sources.forceActive)
+                forced.insert(to_lower(f));
             while (std::getline(in, line)) {
                 line = StripLine(line);
-                if (line.empty() || line[0] != '*')
-                    continue; // comments and disabled plugins
-
-                std::string name = trim(line.substr(1));
+                if (line.empty() || line[0] == '#')
+                    continue;
+                const bool active = line[0] == '*';
+                std::string name = trim(active ? line.substr(1) : line);
+                if (!active && !forced.count(to_lower(name)))
+                    continue; // disabled plugins
                 if (!name.empty() && PluginExists(name))
                     add(name);
             }

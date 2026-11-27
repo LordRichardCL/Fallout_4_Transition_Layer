@@ -16,6 +16,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -42,11 +43,12 @@ namespace
     enum : int {
         IDC_KIND_MO2 = 100, IDC_KIND_STD, IDC_MO2_LABEL, IDC_MO2_INSTANCE, IDC_MO2_BROWSE, IDC_PROFILE_LABEL,
         IDC_MO2_PROFILE, IDC_GAME_LABEL, IDC_GAME, IDC_GAME_BROWSE, IDC_GAME_DETECT, IDC_OUT_LABEL, IDC_OUTPUT,
-        IDC_OUTPUT_BROWSE, IDC_OUTPUT_OPEN, IDC_SCAN, IDC_WRITE, IDC_USEINGAME, IDC_FILTER, IDC_SUMMARY,
+        IDC_OUTPUT_BROWSE, IDC_OUTPUT_OPEN, IDC_SCAN, IDC_APPLY, IDC_RESTORE, IDC_FILTER, IDC_SUMMARY, IDC_SETUPSTATUS,
         IDC_PROGRESS, IDC_LIST, IDC_LOG, IDC_SETUP_GROUP,
     };
     constexpr UINT WM_APP_LOG = WM_APP + 1;
     constexpr UINT WM_APP_SCANDONE = WM_APP + 2;
+    constexpr UINT WM_APP_APPLYDONE = WM_APP + 3;
 
     // ------------------------------------------------------------------
     // State
@@ -309,7 +311,7 @@ namespace
     const wchar_t* StatusText(builder::Status s)
     {
         switch (s) {
-        case builder::Status::Compiles: return L"Compiled at launch";
+        case builder::Status::Compiles: return L"Compiled by setup";
         case builder::Status::Stays:    return L"Stays";
         default:                        return L"Not routed";
         }
@@ -383,9 +385,34 @@ namespace
         g_populating = false;
     }
 
+    void UpdateSetupStatus()
+    {
+        const auto& p = g_preview;
+        if (!p.ok) {
+            SetText(IDC_SETUPSTATUS, L"Setup: scan to see the current state.");
+            return;
+        }
+        const SetupState& st = p.setup.state;
+        std::wstring t = L"Setup: ";
+        if (st.completed)
+            t += L"completed by " + W(st.method) + L" on " + W(st.timestamp) + L" (setup version " +
+                 std::to_wstring(st.version) + L")  \x2022  ";
+        t += W(SetupNeedText(p.setup.need));
+        if (!p.setup.detail.empty())
+            t += L" (" + W(p.setup.detail) + L")";
+        if (p.setup.need == SetupNeed::None)
+            t += L"  \x2022  the game will do nothing at launch.";
+        else if (p.setup.need == SetupNeed::Suspended)
+            t += L"  \x2022  the game will not set up by itself until you Apply.";
+        else
+            t += L"  \x2022  Apply now, or the game will do it at the next launch.";
+        SetText(IDC_SETUPSTATUS, t);
+    }
+
     void UpdateSummary()
     {
         const auto& p = g_preview;
+        UpdateSetupStatus();
         if (!p.ok) {
             SetText(IDC_SUMMARY, L"Choose your setup, then Scan load order.");
             return;
@@ -393,7 +420,7 @@ namespace
         const std::size_t fullAfter = p.fullPlugins - p.compiledFull + p.dummiesUsed;
         wchar_t buf[512];
         swprintf(buf, std::size(buf),
-            L"%zu active plugins (%zu full, %zu light)   \x2022   %zu compile into %zu dummy plugin(s) at launch   \x2022   "
+            L"%zu active plugins (%zu full, %zu light)   \x2022   %zu compile into %zu dummy plugin(s)   \x2022   "
             L"full slots: %zu \x2192 %zu of 254   \x2022   archive list room: %zu characters",
             p.activePlugins, p.fullPlugins, p.lightPlugins, p.compiled, p.dummiesUsed, p.fullPlugins, fullAfter, p.archiveBudget);
         SetText(IDC_SUMMARY, buf);
@@ -404,7 +431,7 @@ namespace
     // ------------------------------------------------------------------
     void SetBusy(bool busy)
     {
-        for (int id : { IDC_SCAN, IDC_WRITE, IDC_KIND_MO2, IDC_KIND_STD })
+        for (int id : { IDC_SCAN, IDC_APPLY, IDC_RESTORE, IDC_KIND_MO2, IDC_KIND_STD })
             EnableWindow(Ctl(id), !busy);
         HWND bar = Ctl(IDC_PROGRESS);
         ShowWindow(bar, busy ? SW_SHOW : SW_HIDE);
@@ -437,24 +464,82 @@ namespace
         }).detach();
     }
 
-    void WriteFiles()
+    bool ProcessRunning(const wchar_t* exe)
     {
-        if (!g_preview.ok) {
-            MessageBoxW(g_wnd, L"Scan the load order first.", L"CSV Builder", MB_ICONINFORMATION);
-            return;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE)
+            return false;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        bool found = false;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+            found = _wcsicmp(pe.szExeFile, exe) == 0;
+        CloseHandle(snap);
+        return found;
+    }
+
+    bool ReadyToChangeFiles()
+    {
+        if (ProcessRunning(L"Fallout4.exe")) {
+            MessageBoxW(g_wnd, L"Fallout 4 is running. Close the game first.", L"CSV Builder", MB_ICONWARNING);
+            return false;
         }
-        const bool useInGame = SendMessageW(Ctl(IDC_USEINGAME), BM_GETCHECK, 0, 0) == BST_CHECKED;
-        const std::string err = builder::WriteRoutingFiles(g_preview, useInGame);
+        if (IsMo2() && ProcessRunning(L"ModOrganizer.exe")) {
+            const int r = MessageBoxW(g_wnd,
+                L"Mod Organizer 2 is running. It can write its own plugin list back over plugins.txt.\n\n"
+                L"Close MO2 first (recommended), or continue anyway - the plugin will notice a reverted "
+                L"plugins.txt at the next launch and set it up again.\n\nContinue now?",
+                L"CSV Builder", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2);
+            if (r != IDYES)
+                return false;
+        }
+        return true;
+    }
+
+    void StartApply()
+    {
+        if (g_scanning || !ReadyToChangeFiles())
+            return;
+        const std::wstring msg =
+            L"Apply the setup now? This will:\n\n"
+            L"  \x2022 compile the plugins marked \"Compiled by setup\" into the Dummy plugins\n"
+            L"  \x2022 write the CSV data (loadorder_mapped_filtered_clean.csv, slot.cfg)\n"
+            L"  \x2022 update plugins.txt and loadorder.txt (compiled plugins off, dummies on)\n"
+            L"  \x2022 add their archives to sResourceArchiveList2 in Fallout4Custom.ini\n"
+            L"  \x2022 mark the setup as completed, so the game does nothing at launch\n\n"
+            L"Backups are kept, and \"Restore original\" undoes everything.\n"
+            L"Compiled records get new FormIDs: start a new game after the first setup.";
+        if (MessageBoxW(g_wnd, msg.c_str(), L"CSV Builder - Apply setup", MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
+            return;
+        g_scanning = true;
+        SaveSettings();
+        SetBusy(true);
+        SetText(IDC_APPLY, L"Applying\x2026");
+        AppendLog(L"Applying setup\x2026");
+        builder::Config cfg = CurrentConfig();
+        std::thread([cfg]() {
+            auto* result = new builder::ApplyResult(builder::ApplySetup(cfg));
+            PostMessageW(g_wnd, WM_APP_APPLYDONE, 0, reinterpret_cast<LPARAM>(result));
+        }).detach();
+    }
+
+    void RestoreOriginal()
+    {
+        if (g_scanning || !ReadyToChangeFiles())
+            return;
+        if (MessageBoxW(g_wnd,
+                L"Restore the original setup?\n\nCompiled plugins are switched on again, the Dummy plugins are "
+                L"restored and switched off, and the archive list is put back.\n\nThe game will not set up "
+                L"by itself again until you use Apply setup.",
+                L"CSV Builder - Restore original", MB_ICONQUESTION | MB_OKCANCEL) != IDOK)
+            return;
+        const std::string err = builder::RestoreOriginal(CurrentConfig());
         if (!err.empty()) {
             MessageBoxW(g_wnd, W(err).c_str(), L"CSV Builder", MB_ICONERROR);
             return;
         }
-        std::wstring msg = L"Written to:\n" + g_preview.outputDir.wstring() +
-            L"\n\n  loadorder_mapped_filtered_clean.csv\n  slot.cfg";
-        msg += useInGame ? L"\n  multiplexer.ini (bAutoRoute=0: the game uses exactly this routing)"
-                         : L"\n\nThe game keeps routing automatically (bAutoRoute=1). Tick \"Use this routing in game\" to pin it.";
-        AppendLog(L"Routing files written to " + g_preview.outputDir.wstring());
-        MessageBoxW(g_wnd, msg.c_str(), L"CSV Builder", MB_ICONINFORMATION);
+        AppendLog(L"Original setup restored.");
+        StartScan();
     }
 
     void OnProtectToggled(int item, bool checked)
@@ -515,10 +600,12 @@ namespace
         y += groupH + S(10);
 
         place(IDC_SCAN, m, y, S(140), S(30));
-        place(IDC_WRITE, m + S(148), y, S(170), S(30));
-        place(IDC_USEINGAME, m + S(328), y + S(4), S(260), rowH);
+        place(IDC_APPLY, m + S(148), y, S(140), S(30));
+        place(IDC_RESTORE, m + S(296), y, S(140), S(30));
         place(IDC_FILTER, W_ - m - S(190), y + S(2), S(190), S(200));
         y += S(38);
+        place(IDC_SETUPSTATUS, m, y, W_ - 2 * m, rowH);
+        y += S(24);
         place(IDC_SUMMARY, m, y, W_ - 2 * m - S(170), rowH);
         place(IDC_PROGRESS, W_ - m - S(160), y + S(4), S(160), S(14));
         y += S(28);
@@ -556,13 +643,14 @@ namespace
         Make(L"BUTTON", L"Open", WS_TABSTOP, IDC_OUTPUT_OPEN);
 
         Make(L"BUTTON", L"Scan load order", BS_DEFPUSHBUTTON | WS_TABSTOP, IDC_SCAN);
-        Make(L"BUTTON", L"Write CSV + slot.cfg", WS_TABSTOP, IDC_WRITE);
-        Make(L"BUTTON", L"Use this routing in game (bAutoRoute=0)", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_USEINGAME);
+        Make(L"BUTTON", L"Apply setup", WS_TABSTOP, IDC_APPLY);
+        Make(L"BUTTON", L"Restore original", WS_TABSTOP, IDC_RESTORE);
         HWND filter = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, IDC_FILTER);
-        for (const wchar_t* f : { L"Show: all plugins", L"Show: compiled at launch", L"Show: staying in load order", L"Show: protected" })
+        for (const wchar_t* f : { L"Show: all plugins", L"Show: compiled by setup", L"Show: staying in load order", L"Show: protected" })
             SendMessageW(filter, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(f));
         SendMessageW(filter, CB_SETCURSEL, 0, 0);
 
+        Make(L"STATIC", L"", SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS, IDC_SETUPSTATUS);
         HWND summary = Make(L"STATIC", L"", SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS, IDC_SUMMARY);
         SendMessageW(summary, WM_SETFONT, reinterpret_cast<WPARAM>(g_bold), TRUE);
         HWND bar = Make(PROGRESS_CLASSW, L"", PBS_MARQUEE, IDC_PROGRESS);
@@ -599,8 +687,10 @@ namespace
         };
         addTip(IDC_OUTPUT, L"Where the CSV, slot.cfg and protected_plugins.json are written. With MO2 the default is the "
                            L"overwrite folder, which every profile's game sees.");
-        addTip(IDC_USEINGAME, L"Off: the game routes automatically at every launch (recommended). "
-                              L"On: the game uses exactly the routing written here until you write again.");
+        addTip(IDC_APPLY, L"Preferred: set everything up now (CSV data, compiled dummy plugins, plugins.txt, "
+                          L"loadorder.txt, archive list) and mark setup as completed. The game then does nothing at launch. "
+                          L"Without this the plugin sets itself up at the first launch.");
+        addTip(IDC_RESTORE, L"Undo the setup: compiled plugins on again, dummy plugins and archive list restored.");
         addTip(IDC_LIST, L"Tick a plugin to protect it: it is never compiled or routed.");
     }
 
@@ -732,8 +822,11 @@ namespace
             case IDC_SCAN:
                 StartScan();
                 break;
-            case IDC_WRITE:
-                WriteFiles();
+            case IDC_APPLY:
+                StartApply();
+                break;
+            case IDC_RESTORE:
+                RestoreOriginal();
                 break;
             case IDC_FILTER:
                 if (code == CBN_SELCHANGE)
@@ -797,6 +890,29 @@ namespace
             PopulateList();
             UpdateSummary();
             AppendLog(L"Scan complete. Output folder: " + g_preview.outputDir.wstring());
+            return 0;
+        }
+
+        case WM_APP_APPLYDONE: {
+            std::unique_ptr<builder::ApplyResult> r(reinterpret_cast<builder::ApplyResult*>(lp));
+            g_scanning = false;
+            SetBusy(false);
+            SetText(IDC_APPLY, L"Apply setup");
+            if (!r->ok) {
+                AppendLog(L"Apply failed: " + W(r->error));
+                MessageBoxW(hwnd, W(r->error).c_str(), L"CSV Builder - Apply failed", MB_ICONERROR);
+            }
+            else {
+                const auto& c = r->outcome.compile;
+                wchar_t buf[512];
+                swprintf(buf, std::size(buf),
+                    L"Setup complete.\n\n%zu plugins compiled into %zu dummy plugin(s), %zu archive(s) added to the archive list.\n\n"
+                    L"The game will find a completed setup and do nothing at launch.",
+                    c.compiledPlugins.size(), c.outputs.size(), c.archives.size());
+                AppendLog(buf);
+                MessageBoxW(hwnd, buf, L"CSV Builder", MB_ICONINFORMATION);
+            }
+            StartScan();
             return 0;
         }
 

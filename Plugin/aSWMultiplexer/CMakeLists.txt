@@ -50,6 +50,7 @@ add_library(aSWMultiplexer SHARED
     mapping.cpp
     runtime_hooks.cpp
     scanner.cpp
+    setup.cpp
     utils.cpp
     visibility.cpp
     ${ZLIB_SOURCES}
