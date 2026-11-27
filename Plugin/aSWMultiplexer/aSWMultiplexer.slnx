@@ -4,4 +4,5 @@
     <Platform Name="x86" />
   </Configurations>
   <Project Path="aSWMultiplexer.vcxproj" Id="8f63d584-c9dc-4981-8b94-33d6d31f7eee" />
+  <Project Path="../../Tools/CSVBuilderGUI/CSVBuilderGUI.vcxproj" Id="3b1f6a2e-5c47-4d0e-9a8b-7e2c1d4f9a61" />
 </Solution>

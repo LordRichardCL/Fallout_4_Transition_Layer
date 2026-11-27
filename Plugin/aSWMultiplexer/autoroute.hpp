@@ -49,9 +49,19 @@ struct AutoRouteSummary
     std::size_t nothingToMap = 0;
     std::size_t noDummyAvailable = 0;
     std::size_t activeDummies = 0;
+
+    // Every active plugin that was not routed, with the reason (for the CSV Builder).
+    std::vector<std::pair<std::string, std::string>> kept;
 };
 
 // Fill 'slot.modules' and 'csvSlots' from the resolved load order
 // (GetLoadOrder() must have been built). Modules keep their scanned records,
 // so the later pipeline does not parse any plugin twice.
-AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots);
+//
+// compileMode (launch-time compiler):
+//   * the plugin enables the dummies it fills itself (served plugins.txt), so
+//     a dummy only has to be installed in Data (redirect mode: enabled);
+//   * plugins that only override records (e.g. leveled-list injections) are
+//     routed too, since compiling them frees their load-order slot.
+AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots,
+                                  bool compileMode = false);

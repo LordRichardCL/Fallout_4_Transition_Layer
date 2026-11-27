@@ -42,3 +42,8 @@ bool scan_plugin_metadata(const std::string& moduleName, ModuleDescriptor& out);
 //             in module.records and only parses the file once per module.
 std::vector<RawRecord> scan_plugin_records(const std::string& moduleName);
 const std::vector<RawRecord>& scan_plugin_records(const std::string& moduleName, ModuleDescriptor& module);
+
+// Forget per-session caches (BA2 index). Call after SetDataRoots().
+void ResetScannerCaches();
+
+std::string FourCCToString(std::uint32_t sig);

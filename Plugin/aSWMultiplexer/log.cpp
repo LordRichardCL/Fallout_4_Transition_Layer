@@ -13,6 +13,15 @@ namespace
 {
     std::mutex gLogMutex;
     std::ofstream gLogFile;
+    std::string gLogOverride;
+    void (*gSink)(const char*) = nullptr;
+
+    std::filesystem::path LogPath()
+    {
+        if (!gLogOverride.empty())
+            return std::filesystem::path(gLogOverride);
+        return MultiplexerFile("Multiplexer.log");
+    }
 
     // ------------------------------------------------------------
     // Timestamp helper
@@ -36,10 +45,23 @@ namespace
     void ensure_log_open()
     {
         if (!gLogFile.is_open()) {
-            gLogFile.open(MultiplexerFile("Multiplexer.log"),
-                std::ios::out | std::ios::app);
+            gLogFile.open(LogPath(), std::ios::out | std::ios::app);
         }
     }
+}
+
+void SetLogFileOverride(const std::string& path)
+{
+    std::lock_guard<std::mutex> lock(gLogMutex);
+    if (gLogFile.is_open())
+        gLogFile.close();
+    gLogOverride = path;
+}
+
+void SetLogSink(void (*sink)(const char* line))
+{
+    std::lock_guard<std::mutex> lock(gLogMutex);
+    gSink = sink;
 }
 
 // ------------------------------------------------------------
@@ -52,8 +74,7 @@ void clear_log()
     if (gLogFile.is_open())
         gLogFile.close();
 
-    gLogFile.open(MultiplexerFile("Multiplexer.log"),
-        std::ios::out | std::ios::trunc);
+    gLogFile.open(LogPath(), std::ios::out | std::ios::trunc);
 
     if (gLogFile.is_open()) {
         gLogFile << "=== aSWMultiplexer Log Started ===" << std::endl;
@@ -76,6 +97,9 @@ void logf(const char* fmt, ...)
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
+
+    if (gSink)
+        gSink(buf);
 
     if (!gLogFile.is_open())
         return;

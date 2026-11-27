@@ -26,6 +26,7 @@ struct ModuleDescriptor
     bool headerScanned = false;
     bool isESL = false;                                // light plugin (ESL flag or .esl extension)
     bool isMaster = false;                             // ESM flag or .esm/.esl extension
+    std::uint32_t headerFlags = 0;                     // TES4 flags (0x80 = localized)
     std::vector<std::string> masters;                  // MAST list, in file order
 
     // --- Runtime load order (filled from the load order resolver) ---
@@ -47,6 +48,7 @@ struct ModuleDescriptor
     std::vector<RawRecord> records;
     std::size_t overrideCount = 0;                     // records that override master forms
     std::size_t compressedCount = 0;
+    std::vector<std::uint32_t> otherGroups;            // non-empty top-level groups other than KYWD/WEAP/ARMO/LVLI/WRLD/CELL
 
     // Runtime FormID of a record owned by this module.
     std::uint32_t RuntimeFormID(std::uint32_t localFormID) const

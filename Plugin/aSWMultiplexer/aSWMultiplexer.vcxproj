@@ -90,7 +90,7 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
-      <AdditionalIncludeDirectories>E:\Fallout4 Modding support\aSWMultiplexer\extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <CompileAs>CompileAsCpp</CompileAs>
       <EnableModules>false</EnableModules>
       <BuildStlModules>true</BuildStlModules>
@@ -119,7 +119,7 @@
       <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
-      <AdditionalIncludeDirectories>E:\Fallout4 Modding support\aSWMultiplexer\extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <CompileAs>CompileAsCpp</CompileAs>
       <EnableModules>false</EnableModules>
       <BuildStlModules>true</BuildStlModules>
@@ -147,7 +147,7 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <CompileAs>CompileAsCpp</CompileAs>
-      <AdditionalIncludeDirectories>E:\Fallout4 Modding support\aSWMultiplexer\extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <BuildStlModules>true</BuildStlModules>
       <EnableModules>false</EnableModules>
       <AdditionalOptions>
@@ -177,7 +177,7 @@
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <CompileAs>CompileAsCpp</CompileAs>
-      <AdditionalIncludeDirectories>E:\Fallout4 Modding support\aSWMultiplexer\extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)extern\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <BuildStlModules>true</BuildStlModules>
       <EnableModules>false</EnableModules>
       <AdditionalOptions>
@@ -193,6 +193,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="autoroute.hpp" />
+    <ClInclude Include="compiler.hpp" />
     <ClInclude Include="config.hpp" />
     <ClInclude Include="csv.hpp" />
     <ClInclude Include="csv_loader.hpp" />
@@ -202,6 +203,7 @@
     <ClInclude Include="f4se_abi.hpp" />
     <ClInclude Include="F4SE_Types.h" />
     <ClInclude Include="framework.h" />
+    <ClInclude Include="iat.hpp" />
     <ClInclude Include="identity.h" />
     <ClInclude Include="injector.hpp" />
     <ClInclude Include="loadorder.hpp" />
@@ -217,11 +219,13 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="autoroute.cpp" />
+    <ClCompile Include="compiler.cpp" />
     <ClCompile Include="config.cpp" />
     <ClCompile Include="csv.cpp" />
     <ClCompile Include="csv_loader.cpp" />
     <ClCompile Include="detour.cpp" />
     <ClCompile Include="diagnostics.cpp" />
+    <ClCompile Include="iat.cpp" />
     <ClCompile Include="identity.cpp" />
     <ClCompile Include="injector.cpp" />
     <ClCompile Include="loadorder.cpp" />

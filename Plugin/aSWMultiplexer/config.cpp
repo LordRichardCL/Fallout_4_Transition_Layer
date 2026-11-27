@@ -21,6 +21,7 @@ bool g_showConsole = false;
 bool g_enableRuntimeRewrite = true;
 bool g_writeSkippedModules = true;
 bool g_autoRoute = true;
+bool g_compileMode = true;
 
 std::string g_targetModule;
 std::string g_csvPath;
@@ -34,6 +35,12 @@ bool g_enableAliasHooks = false;
 // Protected plugin whitelist storage (lower-case names)
 // ------------------------------------------------------------
 static std::unordered_set<std::string> g_protectedPlugins;
+static std::vector<std::filesystem::path> g_whitelistOverride;
+
+void SetProtectedPluginWhitelistPaths(std::vector<std::filesystem::path> paths)
+{
+    g_whitelistOverride = std::move(paths);
+}
 
 static std::string IniPath()
 {
@@ -95,6 +102,7 @@ void LoadConfig()
     g_enableRuntimeRewrite = ReadIniBool("General", "bEnableRuntimeRewrite", true);
     g_writeSkippedModules = ReadIniBool("General", "bWriteSkippedModules", true);
     g_autoRoute = ReadIniBool("General", "bAutoRoute", true);
+    g_compileMode = !iequals(ReadIniString("General", "sMode", "compile"), "redirect");
 
     // Read strings
     g_targetModule = ReadIniString("General", "sTargetModule", "");
@@ -118,6 +126,7 @@ void LoadConfig()
     logf("  Show Console: %s", g_showConsole ? "YES" : "NO");
     logf("  Scan On Startup: %s", g_scanOnStartup ? "YES" : "NO");
     logf("  Target Module: '%s'", g_targetModule.empty() ? "<none>" : g_targetModule.c_str());
+    logf("  Mode: %s", g_compileMode ? "COMPILE (launch-time compiler)" : "REDIRECT (legacy FormID hook)");
     logf("  Routing: %s", g_autoRoute ? "AUTOMATIC (live load order)" : "CSV + slot.cfg");
     logf("  CSV Path: '%s'%s", g_csvPath.c_str(), g_autoRoute ? " (unused)" : "");
     logf("  Runtime Rewrite: %s", g_enableRuntimeRewrite ? "ENABLED" : "DISABLED");
@@ -198,10 +207,12 @@ void LoadProtectedPluginWhitelist()
     // csvbuilder.exe reads Multiplexer\protected_plugins.json; earlier plugin
     // builds read Multiplexer\extern\Whitelist\protected_plugins.json.
     // Accept both so the two tools always agree.
-    const std::filesystem::path candidates[] = {
+    std::vector<std::filesystem::path> candidates = {
         MultiplexerFile("protected_plugins.json"),
         MultiplexerDir() / "extern" / "Whitelist" / "protected_plugins.json",
     };
+    if (!g_whitelistOverride.empty())
+        candidates = g_whitelistOverride;
 
     bool anyFound = false;
     for (const auto& path : candidates) {

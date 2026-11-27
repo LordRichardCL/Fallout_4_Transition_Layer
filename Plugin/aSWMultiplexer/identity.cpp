@@ -74,8 +74,6 @@ static HMODULE OwnModule()
 
 static void ScanDLLsForPluginReferences()
 {
-    const fs::path dataDir = DataDir();
-    const fs::path dllFolder = dataDir / "F4SE" / "Plugins";
 
     // Our own DLL contains plugin names as string literals; never scan it.
     fs::path ownDll;
@@ -85,38 +83,28 @@ static void ScanDLLsForPluginReferences()
             ownDll = fs::path(buf);
     }
 
-    // Collect plugin names from Data folder (not recursive)
+    // Collect plugin names from the (virtual) Data folder, not recursive
     std::vector<std::string> pluginNames;
-    std::error_code ec;
-    for (fs::directory_iterator it(dataDir, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec))
-    {
-        std::error_code fec;
-        if (!it->is_regular_file(fec))
-            continue;
-
-        const std::string name = it->path().filename().string();
+    for (const auto& kv : ListDataFolder("")) {
+        const std::string& name = kv.first;
         if (iends_with(name, ".esp") || iends_with(name, ".esm") || iends_with(name, ".esl"))
-            pluginNames.push_back(to_lower(name));
+            pluginNames.push_back(name);
     }
 
     std::size_t dllCount = 0;
     std::string content;
 
-    ec.clear();
-    for (fs::directory_iterator it(dllFolder, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec))
+    for (const auto& kv : ListDataFolder(fs::path("F4SE") / "Plugins"))
     {
         std::error_code fec;
-        if (!it->is_regular_file(fec))
-            continue;
-
-        const fs::path& dllPath = it->path();
+        const fs::path& dllPath = kv.second;
         if (!iends_with(dllPath.filename().string(), ".dll"))
             continue;
 
         if (!ownDll.empty() && fs::equivalent(dllPath, ownDll, fec))
             continue;
+        if (iequals(dllPath.filename().string(), "aSWMultiplexer.dll"))
+            continue; // this plugin (when scanned from the CSV Builder)
 
         if (!ReadWholeFileLower(dllPath, content))
             continue;

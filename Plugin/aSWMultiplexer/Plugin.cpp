@@ -14,6 +14,8 @@
 #include "visibility.hpp"
 
 #include "autoroute.hpp"
+#include "compiler.hpp"
+#include "iat.hpp"
 #include "f4se_abi.hpp"
 #include "F4SE_Types.h"
 
@@ -30,7 +32,7 @@
 // ============================================================================
 
 #define ASWMX_VERSION_MAJOR 1
-#define ASWMX_VERSION_MINOR 2
+#define ASWMX_VERSION_MINOR 3
 #define ASWMX_VERSION_PATCH 0
 static constexpr UInt32 kPluginVersion =
     (ASWMX_VERSION_MAJOR << 24) | (ASWMX_VERSION_MINOR << 16) | (ASWMX_VERSION_PATCH << 8);
@@ -50,6 +52,9 @@ static f4se_abi::PluginHandle g_pluginHandle = f4se_abi::kPluginHandleInvalid;
 static AutoRouteSummary g_routeSummary;
 static bool g_pipelineRan = false;
 static bool g_pluginsTxtRead = false;
+static CompileResult g_compile;
+static std::string g_redirectError;
+static bool g_gameDataReady = false;
 
 // The slot descriptor must outlive F4SEPlugin_Load: the injection context and
 // diagnostics keep pointers into it. (It used to be a local variable.)
@@ -198,44 +203,102 @@ static void WriteStatusReport(const char* phase)
         const bool isActive = lo.Find(d.name) != nullptr;
         present += inData ? 1 : 0;
         active += isActive ? 1 : 0;
-        if (!isActive)
+        if (!inData || (!isActive && !g_compileMode))
             notActive.push_back(std::string(d.name) + (inData ? " (installed, not enabled)" : " (not installed)"));
     }
     out << "\n[Dummy plugins]\n";
-    out << "  Installed: " << present << "/" << DummySlots().size()
-        << "   Enabled: " << active << "/" << DummySlots().size() << "\n";
+    out << "  Installed: " << present << "/" << DummySlots().size();
+    if (g_compileMode)
+        out << "   (no need to enable them: the ones that receive records are enabled automatically)\n";
+    else
+        out << "   Enabled: " << active << "/" << DummySlots().size() << "\n";
     for (const auto& n : notActive)
         out << "    - " << n << "\n";
-    if (active == 0)
-        todo.push_back("Install and enable the Dummy_*.esp plugins (any number; each category needs at least one).");
+    if (present == 0)
+        todo.push_back("Install the Dummy_*.esp plugins that come with this mod.");
+    else if (!g_compileMode && active == 0)
+        todo.push_back("Enable the Dummy_*.esp plugins (each category needs at least one).");
 
     // Routing
     out << "\n[Routing]  " << (g_autoRoute ? "automatic" : "CSV + slot.cfg") << "\n";
-    if (g_autoRoute) {
+    if (g_autoRoute && !g_compile.fromCache) {
         out << "  Plugins considered:        " << g_routeSummary.considered << "\n";
         out << "  Routed into dummies:       " << g_routeSummary.routed << "\n";
         out << "  Kept (worldspace):         " << g_routeSummary.worldspace << "\n";
         out << "  Kept (protected / DLL):    " << g_routeSummary.protectedOrSystem << "\n";
         out << "  Kept (nothing to map):     " << g_routeSummary.nothingToMap << "\n";
-        out << "  Kept (no enabled dummy):   " << g_routeSummary.noDummyAvailable << "\n";
+        out << "  Kept (no dummy available): " << g_routeSummary.noDummyAvailable << "\n";
         if (g_routeSummary.noDummyAvailable)
-            todo.push_back("Enable a Dummy plugin for every category listed as missing in Multiplexer.log.");
+            todo.push_back("Install a Dummy plugin for every category listed as missing in Multiplexer.log.");
     }
-    for (const auto& cs : g_csvSlots) {
-        out << "  " << cs.dummyPlugin << " <- " << cs.sourceMods.size() << " plugin(s)\n";
-        if (g_debugLogging)
-            for (const auto& m : cs.sourceMods)
-                out << "      " << m << "\n";
+    else if (g_compile.fromCache) {
+        out << "  (unchanged since the last launch - previous build reused)\n";
     }
 
-    // Hook
-    out << "\n[Runtime FormID rewrite]\n";
-    out << "  FormIDs mapped: " << GetRewriteTableSize() << "\n";
-    out << "  Hook: " << GetRuntimeHookStatus() << "\n";
-    const RuntimeHookStats st = GetRuntimeHookStats();
-    out << "  Lookups redirected: " << st.rewrites << "   Fell back to original: " << st.fallbacks << "\n";
-    if (GetRewriteTableSize() > 0 && g_lookupFormByIDRVA == 0)
-        todo.push_back("Set [Hooks] uLookupFormByIDRVA in multiplexer.ini to activate the runtime rewrite.");
+    if (g_compileMode) {
+        // Launch-time compiler
+        out << "\n[Launch-time compiler]\n";
+        out << "  Build: " << (g_compile.fromCache ? "reused (nothing changed)" : (g_pipelineRan ? "compiled this launch" : "not run")) << "\n";
+        std::size_t compiled = g_compile.compiledPlugins.size();
+        out << "  Plugins compiled: " << compiled << " into " << g_compile.outputs.size() << " dummy plugin(s)";
+        if (compiled > g_compile.outputs.size())
+            out << "  -> " << (compiled - g_compile.outputs.size()) << " load-order slot(s) freed";
+        out << "\n";
+        for (const auto& o : g_compile.outputs) {
+            out << "    " << o.dummy << " (" << o.records << " records) <- ";
+            for (std::size_t i = 0; i < o.sources.size(); ++i)
+                out << (i ? ", " : "") << o.sources[i];
+            out << "\n";
+        }
+        std::size_t staying = 0;
+        for (const auto& p : g_compile.plan)
+            staying += p.compiled ? 0 : 1;
+        if (staying) {
+            out << "  Plugins that stay in the load order (" << staying << "):\n";
+            std::size_t shown = 0;
+            for (const auto& p : g_compile.plan) {
+                if (p.compiled)
+                    continue;
+                if (++shown > 60 && !g_debugLogging) {
+                    out << "    ... (see Multiplexer.log for the rest)\n";
+                    break;
+                }
+                out << "    " << p.plugin << ": " << p.reason << "\n";
+            }
+        }
+        if (!g_compile.error.empty()) {
+            out << "  ERROR: " << g_compile.error << "\n";
+            todo.push_back("The compiler reported an error - see Multiplexer.log.");
+        }
+        if (!g_compile.archives.empty())
+            out << "  Archives kept loading through the archive list: " << g_compile.archives.size() << "\n";
+
+        out << "\n[File redirection]  " << (FileRedirectsInstalled() ? "active" : "NOT active") << "\n";
+        if (!g_redirectError.empty()) {
+            out << "  " << g_redirectError << "\n";
+            todo.push_back("File redirection failed: " + g_redirectError);
+        }
+        const RedirectStats rs = GetRedirectStats();
+        out << "  Compiled plugins opened by the game: " << rs.pluginOpens
+            << "   plugins.txt served: " << rs.pluginsTxtOpens
+            << "   archive list extended: " << rs.archiveListReads << "\n";
+        if (rs.archiveListTooLong)
+            todo.push_back("The game's archive list was too long to add the compiled plugins' archives; "
+                           "shorten sResourceArchiveList2 in Fallout4Custom.ini.");
+        if (g_gameDataReady && !g_compile.outputs.empty() && rs.pluginOpens == 0)
+            todo.push_back("The game did not load the compiled plugins. Start it through F4SE (f4se_loader.exe or "
+                           "your mod manager's F4SE entry) and check that no other tool rewrites plugins.txt at launch.");
+    }
+    else {
+        // Hook
+        out << "\n[Runtime FormID rewrite]  (sMode=redirect)\n";
+        out << "  FormIDs mapped: " << GetRewriteTableSize() << "\n";
+        out << "  Hook: " << GetRuntimeHookStatus() << "\n";
+        const RuntimeHookStats st = GetRuntimeHookStats();
+        out << "  Lookups redirected: " << st.rewrites << "   Fell back to original: " << st.fallbacks << "\n";
+        if (GetRewriteTableSize() > 0 && g_lookupFormByIDRVA == 0)
+            todo.push_back("Set [Hooks] uLookupFormByIDRVA in multiplexer.ini to activate the runtime rewrite.");
+    }
 
     out << "\n[What to do]\n";
     if (!g_pipelineRan && g_scanOnStartup)
@@ -262,9 +325,18 @@ static void OnF4SEMessage(F4SEMessagingInterface::Message* msg)
         if (!ready)
             return;
 
-        const RuntimeHookStats st = GetRuntimeHookStats();
-        logf("GameDataReady: %llu lookups redirected, %llu fell back to the original FormID.",
-            static_cast<unsigned long long>(st.rewrites), static_cast<unsigned long long>(st.fallbacks));
+        g_gameDataReady = true;
+        if (g_compileMode) {
+            const RedirectStats rs = GetRedirectStats();
+            logf("GameDataReady: compiled plugins opened %u time(s), plugins.txt served %u time(s), "
+                 "archive list extended %u time(s) (%u too long).",
+                rs.pluginOpens, rs.pluginsTxtOpens, rs.archiveListReads, rs.archiveListTooLong);
+        }
+        else {
+            const RuntimeHookStats st = GetRuntimeHookStats();
+            logf("GameDataReady: %llu lookups redirected, %llu fell back to the original FormID.",
+                static_cast<unsigned long long>(st.rewrites), static_cast<unsigned long long>(st.fallbacks));
+        }
         WriteStatusReport("after game data loaded");
     }
 }
@@ -352,8 +424,71 @@ bool F4SEPlugin_Query(const F4SEInterface* f4se, PluginInfo* info)
 // rather than returning false after code has already been patched.
 // ============================================================================
 
+// Launch-time compiler pipeline (sMode=compile, default). Uses no game
+// addresses: only Fallout4.exe's own kernel32 imports are wrapped.
+static void RunCompilePipeline()
+{
+    STEP("[Step 1/4] Resolving load order...");
+    g_pluginsTxtRead = GetLoadOrder().Build();
+    if (!g_pluginsTxtRead) {
+        STEP("ERROR: plugins.txt could not be read - nothing can be compiled.");
+        return;
+    }
+    if (g_debugLogging)
+        GetLoadOrder().DumpToLog();
+
+    const std::size_t budget = ArchiveListBudget();
+    const std::string fingerprint = ComputeCompileFingerprint() + "-" + std::to_string(budget);
+
+    if (LoadCachedCompile(fingerprint, g_compile)) {
+        STEP("[Step 2/4] Nothing changed since the last launch - reusing the compiled plugins.");
+    }
+    else {
+        STEP("[Step 2/4] Routing plugins...");
+        Identity_Initialize();
+        if (g_autoRoute) {
+            g_routeSummary = BuildAutoRouting(g_slot, g_csvSlots, true);
+        }
+        else if (!load_csv_slots(g_csvPath, g_csvSlots) || !load_slot_config(g_slot)) {
+            STEP("ERROR: bAutoRoute=0 but the CSV / slot.cfg could not be read.");
+            return;
+        }
+
+        STEP("[Step 3/4] Compiling routed plugins into the dummy plugins...");
+        CompileOptions opt;
+        opt.archiveBudget = budget;
+        g_compile = CompileRoutedPlugins(g_slot, g_csvSlots, opt);
+        if (g_compile.ok)
+            SaveCompileFingerprint(fingerprint, g_compile);
+
+        // Records are no longer needed once compiled.
+        g_slot.modules.clear();
+        g_slot.modules.shrink_to_fit();
+    }
+    STEP("Compiled " + std::to_string(g_compile.compiledPlugins.size()) + " plugins into " +
+        std::to_string(g_compile.outputs.size()) + " dummy plugins.");
+
+    STEP("[Step 4/4] Installing file redirection...");
+    if (g_compile.outputs.empty()) {
+        STEP("Nothing compiled - the game loads your load order unchanged.");
+        g_pipelineRan = true;
+        return;
+    }
+    RedirectConfig rc;
+    for (const auto& o : g_compile.outputs)
+        rc.plugins.emplace_back(to_lower(o.dummy), o.file);
+    rc.pluginsTxt = g_compile.pluginsTxt;
+    rc.archives = g_compile.archives;
+    if (!InstallFileRedirects(rc, g_redirectError))
+        STEP("WARNING: " + g_redirectError);
+    g_pipelineRan = true;
+}
+
+// Legacy redirect pipeline (sMode=redirect).
 static void RunPipeline()
 {
+    Identity_Initialize();
+
     // ------------------------------------------------------------
     // Load order
     // ------------------------------------------------------------
@@ -435,15 +570,19 @@ bool F4SEPlugin_Load(const F4SEInterface* f4se)
     InitializeConsoleIfEnabled();
     RegisterMessaging();
 
-    Identity_Initialize();
     Diagnostics_Initialize();
 
     CONSOLEF("=== aSWMultiplexer Initialization ===");
     CONSOLEF(std::string("  Debug Logging: ") + (g_debugLogging ? "ENABLED" : "DISABLED"));
+    CONSOLEF(std::string("  Mode: ") + (g_compileMode ? "launch-time compiler" : "FormID redirect (legacy)"));
     CONSOLEF(std::string("  Routing: ") + (g_autoRoute ? "automatic" : "CSV + slot.cfg"));
 
-    if (g_scanOnStartup)
-        RunPipeline();
+    if (g_scanOnStartup) {
+        if (g_compileMode)
+            RunCompilePipeline();
+        else
+            RunPipeline();
+    }
     else
         STEP("ScanOnStartup=0 - plugin is inactive.");
 

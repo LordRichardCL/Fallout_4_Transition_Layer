@@ -27,6 +27,11 @@ extern bool g_writeSkippedModules;
 // the CSV + slot.cfg produced by csvbuilder.exe are used instead.
 extern bool g_autoRoute;
 
+// sMode=compile (default): compile routed plugins into the dummy plugins at
+// launch and serve them through file redirection (no game addresses).
+// sMode=redirect: legacy LookupFormByID redirection (needs [Hooks]).
+extern bool g_compileMode;
+
 // ------------------------------------------------------------
 // [Hooks] section
 // ------------------------------------------------------------
@@ -50,4 +55,10 @@ void LoadConfig();
 // Protected plugin whitelist API
 // ------------------------------------------------------------
 void LoadProtectedPluginWhitelist();
+
+// CSV Builder: read the whitelist from these files instead of the defaults
+// (the copies that win in an MO2 profile). Empty = defaults.
+#include <filesystem>
+#include <vector>
+void SetProtectedPluginWhitelistPaths(std::vector<std::filesystem::path> paths);
 bool IsPluginProtected(const std::string& pluginName);

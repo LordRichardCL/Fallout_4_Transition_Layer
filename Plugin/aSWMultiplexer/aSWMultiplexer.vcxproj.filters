@@ -21,6 +21,12 @@
     <ClInclude Include="f4se_abi.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="compiler.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="iat.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="detour.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -84,6 +90,12 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="autoroute.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="compiler.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="iat.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="detour.cpp">

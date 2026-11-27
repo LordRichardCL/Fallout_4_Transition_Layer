@@ -32,3 +32,27 @@ std::filesystem::path GameRootDir();        // <game folder> (contains Fallout4.
 std::filesystem::path DataDir();            // ...\Fallout 4\Data
 std::filesystem::path MultiplexerDir();     // ...\Data\F4SE\Plugins\Multiplexer (created on demand)
 std::filesystem::path MultiplexerFile(const char* fileName);
+
+// Overrides for tools that run outside the game (CSV Builder GUI). In the
+// game none of these are set and the defaults above apply.
+void SetGameRootOverride(const std::filesystem::path& root);
+void SetMultiplexerDirOverride(const std::filesystem::path& dir);   // where outputs are written
+
+// ----------------------------------------------------------------------------
+// Virtual Data folder
+//
+// Inside the game Data\ is a single folder (Mod Organizer 2's USVFS already
+// presents every enabled mod there). Outside the game - the CSV Builder - an
+// MO2 profile is resolved the way MO2 does it: overwrite first, then enabled
+// mods from highest to lowest priority, then the real Data folder.
+// ----------------------------------------------------------------------------
+void SetDataRoots(std::vector<std::filesystem::path> rootsHighestPriorityFirst);
+const std::vector<std::filesystem::path>& DataRoots();
+
+// Resolve a path relative to Data (e.g. "Foo.esp", "F4SE\\Plugins") to the
+// file/folder that wins. Empty if none exists.
+std::filesystem::path ResolveDataPath(const std::filesystem::path& relative);
+
+// Files directly inside a Data-relative folder across all roots (the
+// winning copy of each file name, lower-cased name -> full path).
+std::vector<std::pair<std::string, std::filesystem::path>> ListDataFolder(const std::filesystem::path& relative);

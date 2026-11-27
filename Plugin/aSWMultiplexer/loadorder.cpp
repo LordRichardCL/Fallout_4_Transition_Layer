@@ -61,7 +61,7 @@ LoadOrder& GetLoadOrder()
     return instance;
 }
 
-bool LoadOrder::Build()
+bool LoadOrder::Build(const LoadOrderSources& sources)
 {
     m_entries.clear();
     m_byLowerName.clear();
@@ -86,7 +86,7 @@ bool LoadOrder::Build()
 
     // 2. Creation Club content
     {
-        std::ifstream ccc(GameRootDir() / "Fallout4.ccc");
+        std::ifstream ccc(sources.cccFile.empty() ? GameRootDir() / "Fallout4.ccc" : sources.cccFile);
         std::string line;
         while (ccc && std::getline(ccc, line)) {
             line = StripLine(line);
@@ -101,7 +101,9 @@ bool LoadOrder::Build()
     bool pluginsTxtRead = false;
     {
         const fs::path appData = LocalAppDataDir();
-        const fs::path pluginsTxt = appData.empty() ? fs::path() : appData / "Fallout4" / "plugins.txt";
+        const fs::path pluginsTxt = !sources.pluginsTxt.empty() ? sources.pluginsTxt
+            : appData.empty() ? fs::path() : appData / "Fallout4" / "plugins.txt";
+        m_pluginsTxt = pluginsTxt;
 
         std::ifstream in(pluginsTxt);
         if (in) {

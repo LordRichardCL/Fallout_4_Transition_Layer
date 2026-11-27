@@ -36,11 +36,13 @@ set(ZLIB_SOURCES
 add_library(aSWMultiplexer SHARED
     Plugin.cpp
     autoroute.cpp
+    compiler.cpp
     config.cpp
     csv.cpp
     csv_loader.cpp
     detour.cpp
     diagnostics.cpp
+    iat.cpp
     identity.cpp
     injector.cpp
     loadorder.cpp
@@ -74,6 +76,8 @@ endif()
 # PCH for C++ sources only (zlib compiles without it).
 target_precompile_headers(aSWMultiplexer PRIVATE $<$<COMPILE_LANGUAGE:CXX>:pch.h>)
 set_source_files_properties(${ZLIB_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+
+target_link_libraries(aSWMultiplexer PRIVATE shell32 ole32)
 
 set_target_properties(aSWMultiplexer PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/bin/F4SE/Plugins

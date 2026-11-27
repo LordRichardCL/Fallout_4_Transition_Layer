@@ -1,6 +1,54 @@
 aSWMultiplexer - Changelog
 ==========================
 
+1.3.0 - Launch-time compiler, CSV Builder GUI, Mod Organizer 2
+---------------------------------------------------------------
+
+LAUNCH-TIME COMPILER (sMode=compile, default) - compiler.cpp, iat.cpp
+- Routed plugins are compiled into the Dummy_*.esp plugins at launch and
+  switched off, freeing load-order slots. Cached: rebuilt only when the
+  load order, a plugin, a dummy, an F4SE DLL, the INI or the protected list
+  changes (fingerprint in Compiled\fingerprint.txt).
+- No game addresses: Fallout4.exe's kernel32 imports CreateFileW/CreateFileA
+  (serve Compiled\Dummy_*.esp and Compiled\plugins.txt) and
+  GetPrivateProfileStringA (append the compiled plugins' BA2s to
+  sResourceArchiveList2) are wrapped - the Renewed Archive Loader technique.
+- FormID positions for KYWD/ARMO/WEAP/LVLI ported from Renewed's record
+  definitions (incl. object templates OBTS). Unknown subrecords, VMAD,
+  CTDA, COED make a plugin stay rather than risk a wrong reference.
+- Renewed's ground rules enforced: masters of plugins that stay are kept;
+  overrides are compiled only if no winner changes; records owned by a
+  compiled plugin fold later compiled overrides; stable FormIDs in
+  FormMap.tsv; original files never modified.
+- Compiled dummies load at the end (Keywords, Armor, Weapons, LeveledLists)
+  and a compiled record may only reference dummies loaded before it.
+- Dummy plugins only need to be installed; the used ones are enabled in the
+  served plugins.txt, empty ones are switched off.
+- Override-only plugins (e.g. leveled-list injections) are routed too.
+- Multiplexer_Status.txt shows the build, every plugin that stays with the
+  reason, and (at GameDataReady) whether the game opened the compiled files.
+- sMode=redirect keeps the 1.2 LookupFormByID behaviour.
+
+CSV BUILDER GUI - Tools\CSVBuilderGUI (csvbuilder_gui.exe)
+- Native Win32, no dependencies. Shares the DLL's scanner, load order,
+  routing and compiler (dry-run), so its preview is what the game will do.
+- Mod Organizer 2: global instances found automatically, portable via
+  Browse; profiles, modlist priority, overwrite, profile plugins.txt and
+  profile-local INIs (archive list budget) resolved like MO2.
+- Standalone: game folder detected from registry (Bethesda/GOG) or Steam
+  libraries.
+- Sortable, colour-coded plugin list with reasons; protect plugins with a
+  tick; write CSV + slot.cfg; optionally pin the routing (bAutoRoute=0).
+
+CORE
+- Virtual Data folder (utils: SetDataRoots/ResolveDataPath/ListDataFolder)
+  so the same code reads an MO2 profile outside the game.
+- LoadOrder::Build takes explicit plugins.txt / Fallout4.ccc sources.
+- Scanner keeps decompressed record data, header version fields, deleted
+  overrides, TES4 flags and non-supported groups.
+- Builds with MinGW as well as MSVC (lower-case <windows.h>).
+
+
 1.2.0 - Runtime framework review & fixes
 ----------------------------------------
 

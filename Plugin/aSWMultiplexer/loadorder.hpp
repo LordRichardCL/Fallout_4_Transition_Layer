@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,12 +38,24 @@ struct LoadOrderEntry
     std::vector<std::string> masters;
 };
 
+// Where the load order comes from. Empty paths mean the in-game defaults:
+// %LOCALAPPDATA%\Fallout4\plugins.txt and <game>\Fallout4.ccc.
+// The CSV Builder points pluginsTxt at an MO2 profile's plugins.txt.
+struct LoadOrderSources
+{
+    std::filesystem::path pluginsTxt;
+    std::filesystem::path cccFile;
+};
+
 class LoadOrder
 {
 public:
     // Build from disk. Returns false if plugins.txt could not be read
     // (the order then only contains implicit masters + CC content).
-    bool Build();
+    bool Build(const LoadOrderSources& sources = {});
+
+    // Path of the plugins.txt that was read by the last Build().
+    const std::filesystem::path& PluginsTxtPath() const { return m_pluginsTxt; }
 
     const LoadOrderEntry* Find(const std::string& pluginName) const;
 
@@ -56,6 +69,7 @@ public:
 
 private:
     std::vector<LoadOrderEntry> m_entries;
+    std::filesystem::path m_pluginsTxt;
     std::unordered_map<std::string, std::size_t> m_byLowerName;
 };
 

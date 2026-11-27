@@ -1,5 +1,5 @@
 ⭐ aSWMultiplexer – Automated Slot & Weapon Multiplexer (F4SE Plugin)
-Version: 1.2.0
+Version: 1.3.0
 Author: Romewolf
 Requirements: Fallout 4 (Old‑Gen) + F4SE
 
@@ -11,6 +11,59 @@ It is designed for:
 - Large modlist maintainers
 - Advanced users who want automated record extraction and mapping
 The plugin runs silently and safely, requiring no user interaction unless you choose to customize it via the included multiplexer.ini.
+
+⚙ How it works (1.3.0: launch-time compiler)
+aSWMultiplexer is the RUNTIME alternative to Fallout 4 Multiplexer Renewed:
+there is no separate build step. At every launch (only when your mod list
+changed - otherwise the previous build is reused in a fraction of a second):
+
+1. It reads your active load order (plugins.txt + Creation Club).
+2. It routes each plugin to a Dummy_*.esp of its category and checks whether
+   the plugin can be compiled exactly. Plugins that cannot stay in your load
+   order untouched, with the reason in Multiplexer_Status.txt:
+   - other record types than KYWD / ARMO / WEAP / LVLI, scripts (VMAD),
+     conditions, unknown subrecords, localized plugins, MCM configs naming it,
+     F4SE DLLs naming it, worldspace content, protected_plugins.json;
+   - another plugin that stays uses it as a master;
+   - compiling it would change which plugin wins a record;
+   - its BA2 archives do not fit in the game's archive list.
+3. It compiles the rest into the Dummy plugins: new records get new FormIDs
+   (kept stable between launches in FormMap.tsv), overrides keep theirs, and
+   every reference is rewritten.
+4. It serves the game the compiled Dummy plugins, a plugins.txt where the
+   compiled plugins are switched off and the used Dummy plugins switched on
+   (at the end of the load order), and an archive list that still loads the
+   compiled plugins' BA2s.
+
+Your own files are never changed: plugins.txt, the mods and the INIs on disk
+stay as they are. Remove the DLL and everything is back to normal.
+
+It uses no game addresses (it only wraps Fallout4.exe's own CreateFile /
+GetPrivateProfileString imports, the technique proven by Multiplexer
+Renewed's Archive Loader), so there is nothing to configure.
+
+⚠ Saves: compiled records have new FormIDs. Start a NEW GAME after the first
+build and keep FormMap.tsv (it keeps FormIDs stable when you add mods later).
+
+🗂 Mod Organizer 2
+Works out of the box: MO2's virtual file system sits below the redirected
+calls. Generated files (Compiled\, FormMap.tsv, reports) land in MO2's
+overwrite folder; you can move them into a mod of their own. Do not let other
+tools rewrite plugins.txt while the game starts.
+
+🖥 CSV Builder (GUI)
+Tools\csvbuilder_gui.exe shows, BEFORE you start the game, exactly what the
+plugin will do with your setup:
+- Mod Organizer 2: pick the instance (global ones are found automatically,
+  portable ones with Browse…) and the profile; the tool resolves mods,
+  overwrite, profile plugins.txt and profile-specific INIs like MO2 does.
+- Standalone / Vortex / manual: the Fallout 4 folder is detected from the
+  registry or your Steam libraries.
+- Every plugin with its load index, category, new/override record counts, the
+  Dummy plugin it goes to, and "Compiled at launch" or why it stays.
+- Tick a plugin to protect it (protected_plugins.json).
+- "Write CSV + slot.cfg" pins this routing; "Use this routing in game" sets
+  bAutoRoute=0 so the game uses exactly that routing.
 
 🧱 Base Collection Requirement (StoryWealth)
 aSWMultiplexer is designed to operate on top of a stable base collection, such as StoryWealth.

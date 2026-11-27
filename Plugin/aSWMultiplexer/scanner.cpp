@@ -225,12 +225,30 @@ bool PluginHeaderInfo::IsMaster(const std::string& fileName) const
 // Paths
 // ============================================================================
 
+namespace
+{
+    std::vector<std::pair<std::string, std::string>> s_ba2Index;
+    bool s_indexed = false;
+}
+
+void ResetScannerCaches()
+{
+    s_ba2Index.clear();
+    s_indexed = false;
+}
+
+std::string FourCCToString(std::uint32_t sig)
+{
+    char s[5] = { char(sig & 0xFF), char((sig >> 8) & 0xFF), char((sig >> 16) & 0xFF), char((sig >> 24) & 0xFF), 0 };
+    return s;
+}
+
 fs::path find_plugin_path(const std::string& moduleName)
 {
-    fs::path p = DataDir() / moduleName;
+    fs::path p = ResolveDataPath(moduleName);
 
     std::error_code ec;
-    if (!fs::is_regular_file(p, ec))
+    if (p.empty() || !fs::is_regular_file(p, ec))
         return {};
 
     return p;
@@ -243,20 +261,11 @@ std::vector<std::string> discover_ba2s(const std::string& moduleName)
     // List Data\*.ba2 once per session (lower-case stem, full path). With
     // auto-routing every active plugin is examined, and listing the whole
     // Data folder per plugin was quadratic on large installs.
-    static std::vector<std::pair<std::string, std::string>> s_ba2Index;
-    static bool s_indexed = false;
     if (!s_indexed) {
         s_indexed = true;
-        std::error_code ec;
-        for (fs::directory_iterator it(DataDir(), fs::directory_options::skip_permission_denied, ec), end;
-             !ec && it != end; it.increment(ec))
-        {
-            std::error_code fec;
-            if (!it->is_regular_file(fec))
-                continue;
-            const fs::path& path = it->path();
-            if (to_lower(path.extension().string()) == ".ba2")
-                s_ba2Index.emplace_back(to_lower(path.stem().string()), path.string());
+        for (const auto& kv : ListDataFolder("")) {
+            if (iends_with(kv.first, ".ba2"))
+                s_ba2Index.emplace_back(kv.first.substr(0, kv.first.size() - 4), kv.second.string());
         }
     }
 
@@ -323,6 +332,7 @@ bool scan_plugin_metadata(const std::string& moduleName, ModuleDescriptor& out)
 
     // NOTE: the ESL flag in Fallout 4 is 0x200. The old code tested 0x2,
     // which is not the light flag, so ESPFE plugins were never detected.
+    out.headerFlags = info.flags;
     out.isESL = info.IsLight(moduleName);
     out.isMaster = info.IsMaster(moduleName);
     out.masters = std::move(info.masters);
@@ -354,6 +364,7 @@ const std::vector<RawRecord>& scan_plugin_records(const std::string& moduleName,
 
     module.recordsScanned = true;
     module.records.clear();
+    module.otherGroups.clear();
     module.overrideCount = 0;
     module.compressedCount = 0;
 
@@ -397,7 +408,12 @@ const std::vector<RawRecord>& scan_plugin_records(const std::string& moduleName,
         if (rh.dataSize > kMaxRecordSize)
             return false;
 
-        if (!IsWantedType(rh.type) || (rh.flags & kRecordFlag_Deleted)) {
+        if (!IsWantedType(rh.type)) {
+            return skip_bytes(in, rh.dataSize);
+        }
+        // A deleted NEW record simply does not exist; a deleted OVERRIDE
+        // deletes a master's record and is kept (the compiler carries it).
+        if ((rh.flags & kRecordFlag_Deleted) && (rh.formID >> 24) >= masterCount) {
             return skip_bytes(in, rh.dataSize);
         }
 
@@ -411,6 +427,9 @@ const std::vector<RawRecord>& scan_plugin_records(const std::string& moduleName,
         rec.type = rh.type;
         rec.flags = rh.flags;
         rec.isOwned = (rh.formID >> 24) >= masterCount;
+        rec.vcInfo = rh.vcInfo;
+        rec.formVersion = rh.version;
+        rec.unknown = rh.unknown;
 
         if (rh.flags & kRecordFlag_Compressed) {
             rec.wasCompressed = true;
@@ -420,9 +439,11 @@ const std::vector<RawRecord>& scan_plugin_records(const std::string& moduleName,
                 return true; // skip this record, keep scanning
             }
             parse_record_payload(rh.type, decompressed.data(), decompressed.size(), rec.payload);
+            rec.data = decompressed;
         }
         else {
             parse_record_payload(rh.type, payload.data(), payload.size(), rec.payload);
+            rec.data = payload;
         }
 
         if (!rec.isOwned)
@@ -464,6 +485,8 @@ const std::vector<RawRecord>& scan_plugin_records(const std::string& moduleName,
         }
 
         if (groupType != 0 || !IsWantedType(label)) {
+            if (groupType == 0 && contentSize > 0)
+                module.otherGroups.push_back(label);
             if (!skip_bytes(in, contentSize))
                 break;
             continue;

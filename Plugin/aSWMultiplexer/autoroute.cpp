@@ -21,11 +21,11 @@ namespace
                (std::uint32_t(std::uint8_t(s[2])) << 16) | (std::uint32_t(std::uint8_t(s[3])) << 24);
     }
 
-    const char* PrimaryCategory(const ModuleDescriptor& m)
+    const char* PrimaryCategory(const ModuleDescriptor& m, bool includeOverrides)
     {
         bool weap = false, armo = false, kywd = false, lvli = false;
         for (const auto& r : m.records) {
-            if (!r.isOwned)
+            if (!r.isOwned && !includeOverrides)
                 continue;
             if (r.type == fourcc("WEAP")) weap = true;
             else if (r.type == fourcc("ARMO")) armo = true;
@@ -81,7 +81,7 @@ bool IsDummyPlugin(const std::string& pluginName)
     return false;
 }
 
-AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots)
+AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& csvSlots, bool compileMode)
 {
     AutoRouteSummary summary;
     const LoadOrder& lo = GetLoadOrder();
@@ -95,9 +95,16 @@ AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& cs
     std::map<std::string, std::vector<DummyState>> dummiesByCategory;
     for (const auto& d : DummySlots()) {
         const LoadOrderEntry* e = lo.Find(d.name);
-        if (!e)
-            continue;
-        if (e->isLight) {
+        bool isLight = e && e->isLight;
+        if (!e) {
+            if (!compileMode)
+                continue;
+            PluginHeaderInfo info;
+            if (!read_plugin_header(find_plugin_path(d.name), info))
+                continue;   // not installed
+            isLight = info.IsLight(d.name);
+        }
+        if (isLight) {
             logf("AutoRoute: %s is ESL-flagged and cannot host records; ignored.", d.name);
             continue;
         }
@@ -110,24 +117,35 @@ AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& cs
 
     for (const auto& e : lo.Entries())
     {
-        if (e.isImplicit || IsDummyPlugin(e.name))
+        if (e.isImplicit) {
+            summary.kept.emplace_back(e.name, "base game, DLC or Creation Club");
             continue;
+        }
+        if (IsDummyPlugin(e.name)) {
+            summary.kept.emplace_back(e.name, "dummy plugin");
+            continue;
+        }
 
         ++summary.considered;
 
         if (IsPluginProtected(e.name) || IsSystemDependentCall(e.name.c_str())) {
             ++summary.protectedOrSystem;
+            summary.kept.emplace_back(e.name, IsPluginProtected(e.name) ? "protected (protected_plugins.json)"
+                                                                         : "referenced by an F4SE DLL");
             continue; // never scanned: saves time on large lists
         }
 
         ModuleDescriptor m;
         m.name = e.name;
-        if (!scan_plugin_metadata(e.name, m))
+        if (!scan_plugin_metadata(e.name, m)) {
+            summary.kept.emplace_back(e.name, "file not found or not a valid plugin");
             continue;
+        }
         scan_plugin_records(e.name, m);
 
         if (m.containsWorldspace) {
             ++summary.worldspace;
+            summary.kept.emplace_back(e.name, "contains worldspace records");
             // Keep it in the slot so SkippedModules.txt lists it; it has no route.
             m.records.clear();
             m.records.shrink_to_fit();
@@ -135,13 +153,17 @@ AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& cs
             continue;
         }
 
-        const char* category = PrimaryCategory(m);
+        const char* category = PrimaryCategory(m, false);
+        if (!category && compileMode)
+            category = PrimaryCategory(m, true);
         if (!category) {
             ++summary.nothingToMap;
+            summary.kept.emplace_back(e.name, "no KYWD/ARMO/WEAP/LVLI records");
             continue;
         }
 
         const std::uint32_t needed = static_cast<std::uint32_t>(OwnedCount(m));
+        // (override-only plugins need no new FormIDs: needed == 0)
         DummyState* target = nullptr;
         for (auto& ds : dummiesByCategory[category]) {
             if (kDummyCapacity - ds.used >= needed) {
@@ -152,6 +174,7 @@ AutoRouteSummary BuildAutoRouting(SlotDescriptor& slot, std::vector<CSVSlot>& cs
 
         if (!target) {
             ++summary.noDummyAvailable;
+            summary.kept.emplace_back(e.name, std::string("no ") + category + " dummy plugin installed");
             logf("AutoRoute: no active %s dummy plugin with room for '%s' (%u records).",
                 category, e.name.c_str(), needed);
             continue;

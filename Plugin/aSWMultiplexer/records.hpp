@@ -57,6 +57,16 @@ struct RawRecord
     // True if the record data was zlib-compressed on disk.
     bool wasCompressed = false;
 
+    // Header fields kept verbatim for the compiler.
+    std::uint32_t vcInfo = 0;
+    std::uint16_t formVersion = 0;
+    std::uint16_t unknown = 0;
+
+    // Subrecord bytes (decompressed). Used by the launch-time compiler.
+    std::vector<std::uint8_t> data;
+
+    bool IsDeleted() const { return (flags & 0x00000020u) != 0; }
+
     // Parsed payload (subrecords)
     RecordPayload payload;
 };
