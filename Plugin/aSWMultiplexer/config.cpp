@@ -20,6 +20,7 @@ bool g_eslDebug = false;
 bool g_showConsole = false;
 bool g_enableRuntimeRewrite = true;
 bool g_writeSkippedModules = true;
+bool g_autoRoute = true;
 
 std::string g_targetModule;
 std::string g_csvPath;
@@ -93,6 +94,7 @@ void LoadConfig()
     g_showConsole = ReadIniBool("General", "bShowConsole", false);
     g_enableRuntimeRewrite = ReadIniBool("General", "bEnableRuntimeRewrite", true);
     g_writeSkippedModules = ReadIniBool("General", "bWriteSkippedModules", true);
+    g_autoRoute = ReadIniBool("General", "bAutoRoute", true);
 
     // Read strings
     g_targetModule = ReadIniString("General", "sTargetModule", "");
@@ -116,7 +118,8 @@ void LoadConfig()
     logf("  Show Console: %s", g_showConsole ? "YES" : "NO");
     logf("  Scan On Startup: %s", g_scanOnStartup ? "YES" : "NO");
     logf("  Target Module: '%s'", g_targetModule.empty() ? "<none>" : g_targetModule.c_str());
-    logf("  CSV Path: '%s'", g_csvPath.c_str());
+    logf("  Routing: %s", g_autoRoute ? "AUTOMATIC (live load order)" : "CSV + slot.cfg");
+    logf("  CSV Path: '%s'%s", g_csvPath.c_str(), g_autoRoute ? " (unused)" : "");
     logf("  Runtime Rewrite: %s", g_enableRuntimeRewrite ? "ENABLED" : "DISABLED");
     logf("  Write Skipped Modules: %s", g_writeSkippedModules ? "ENABLED" : "DISABLED");
     logf("  LookupFormByID RVA: 0x%llX", static_cast<unsigned long long>(g_lookupFormByIDRVA));

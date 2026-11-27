@@ -170,7 +170,7 @@ void prepare_modules(SlotDescriptor& slot, const std::vector<CSVSlot>& csvSlots)
     const LoadOrder& lo = GetLoadOrder();
 
     for (auto& m : slot.modules) {
-        if (!scan_plugin_metadata(m.name, m)) {
+        if (!m.headerScanned && !scan_plugin_metadata(m.name, m)) {
             logf("WARNING: '%s' not found in Data or has an invalid header.", m.name.c_str());
             Diagnostics_RecordPluginSkip(m.name);
             continue;
@@ -212,6 +212,7 @@ void prepare_modules(SlotDescriptor& slot, const std::vector<CSVSlot>& csvSlots)
 
         const char* reason = nullptr;
         if (!m.isActive)               reason = "not active in load order";
+        else if (m.containsWorldspace) reason = "contains worldspace records";
         else if (m.isProtected)        reason = "protected (protected_plugins.json)";
         else if (m.isSystemDependent)  reason = "referenced by an F4SE DLL";
         else if (m.dummyPlugin.empty()) reason = "not listed in the CSV";

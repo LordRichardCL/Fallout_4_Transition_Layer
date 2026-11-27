@@ -44,22 +44,9 @@ using namespace std::literals;
 #include "F4SE_Types.h"
 
 
-// If the F4SE source tree does not provide _MESSAGE,
-// provide a no-op version so F4SE headers compile.
-#ifndef _MESSAGE
-#define _MESSAGE(...) do { /* F4SE _MESSAGE stub */ } while (0)
-#endif
-
-// F4SE (Old‑Gen) Plugin API
-#include <f4se_common/Utilities.h>
-#include <f4se_common/Relocation.h>
-#include <f4se_common/SafeWrite.h>
-#include <f4se_common/BranchTrampoline.h>
-
-#include <f4se/PluginAPI.h>
-#include <f4se/GameAPI.h>
-
-
+// F4SE: only the plugin interface is used, declared in f4se_abi.hpp.
+// No F4SE source tree is needed to build.
+#include "f4se_abi.hpp"
 
 
 // ======================================================

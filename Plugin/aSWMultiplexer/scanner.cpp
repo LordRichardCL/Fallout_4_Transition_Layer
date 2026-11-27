@@ -240,31 +240,32 @@ std::vector<std::string> discover_ba2s(const std::string& moduleName)
 {
     std::vector<std::string> result;
 
-    const fs::path data = DataDir();
-    std::error_code ec;
-    if (!fs::is_directory(data, ec))
-        return result;
-
-    std::string baseLower = to_lower(fs::path(moduleName).stem().string());
+    // List Data\*.ba2 once per session (lower-case stem, full path). With
+    // auto-routing every active plugin is examined, and listing the whole
+    // Data folder per plugin was quadratic on large installs.
+    static std::vector<std::pair<std::string, std::string>> s_ba2Index;
+    static bool s_indexed = false;
+    if (!s_indexed) {
+        s_indexed = true;
+        std::error_code ec;
+        for (fs::directory_iterator it(DataDir(), fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec))
+        {
+            std::error_code fec;
+            if (!it->is_regular_file(fec))
+                continue;
+            const fs::path& path = it->path();
+            if (to_lower(path.extension().string()) == ".ba2")
+                s_ba2Index.emplace_back(to_lower(path.stem().string()), path.string());
+        }
+    }
 
     // FO4 loads "<plugin> - Main.ba2", "<plugin> - Textures.ba2", etc.
     // Match "<stem> - *.ba2" exactly so "Foo.esp" does not claim "FooBar - Main.ba2".
-    const std::string prefix = baseLower + " - ";
-
-    for (fs::directory_iterator it(data, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec))
-    {
-        std::error_code fec;
-        if (!it->is_regular_file(fec))
-            continue;
-
-        const fs::path& path = it->path();
-        if (to_lower(path.extension().string()) != ".ba2")
-            continue;
-
-        std::string stemLower = to_lower(path.stem().string());
-        if (stemLower.rfind(prefix, 0) == 0)
-            result.push_back(path.string());
+    const std::string prefix = to_lower(fs::path(moduleName).stem().string()) + " - ";
+    for (const auto& kv : s_ba2Index) {
+        if (kv.first.rfind(prefix, 0) == 0)
+            result.push_back(kv.second);
     }
 
     return result;

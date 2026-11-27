@@ -5,13 +5,8 @@ project(aSWMultiplexer LANGUAGES C CXX)
 # ------------------------------------------------------------------
 # This mirrors aSWMultiplexer.vcxproj (the primary build).
 #
-# The plugin is written against the classic F4SE (Old-Gen 1.10.163)
-# headers, NOT CommonLibF4. The previous CMakeLists listed sources that do
-# not exist (dllmain.cpp), the conflicting main.cpp, and linked a set of
-# CommonLibF4/vcpkg packages the code never uses.
-#
-# Expected layout (same as the .vcxproj):
-#   extern/F4SE/f4se/...          F4SE source tree (f4se + f4se_common)
+# No F4SE source tree or CommonLibF4 is needed: the F4SE plugin interface
+# is declared in f4se_abi.hpp. The only dependency is zlib:
 #   extern/zlib/*.c|*.h            zlib sources
 # ------------------------------------------------------------------
 
@@ -38,13 +33,9 @@ set(ZLIB_SOURCES
     ${EXTERN_DIR}/zlib/zutil.c
 )
 
-set(F4SE_SOURCES
-    ${EXTERN_DIR}/F4SE/f4se_common/Relocation.cpp
-    ${EXTERN_DIR}/F4SE/f4se_common/SafeWrite.cpp
-)
-
 add_library(aSWMultiplexer SHARED
     Plugin.cpp
+    autoroute.cpp
     config.cpp
     csv.cpp
     csv_loader.cpp
@@ -59,13 +50,11 @@ add_library(aSWMultiplexer SHARED
     scanner.cpp
     utils.cpp
     visibility.cpp
-    ${F4SE_SOURCES}
     ${ZLIB_SOURCES}
 )
 
 target_include_directories(aSWMultiplexer PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${EXTERN_DIR}/F4SE
     ${EXTERN_DIR}/zlib
 )
 
@@ -82,9 +71,9 @@ if(MSVC)
     )
 endif()
 
-# PCH for C++ sources only (zlib / F4SE sources compile without it).
+# PCH for C++ sources only (zlib compiles without it).
 target_precompile_headers(aSWMultiplexer PRIVATE $<$<COMPILE_LANGUAGE:CXX>:pch.h>)
-set_source_files_properties(${ZLIB_SOURCES} ${F4SE_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+set_source_files_properties(${ZLIB_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 set_target_properties(aSWMultiplexer PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/bin/F4SE/Plugins

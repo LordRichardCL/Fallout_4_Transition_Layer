@@ -68,6 +68,7 @@ bool LoadOrder::Build()
 
     std::vector<std::string> ordered;
     std::unordered_set<std::string> seen;
+    std::unordered_set<std::string> implicitSet;
 
     auto add = [&](const std::string& name) {
         std::string lower = to_lower(name);
@@ -77,8 +78,10 @@ bool LoadOrder::Build()
 
     // 1. Implicit masters
     for (const char* m : kImplicitMasters) {
-        if (PluginExists(m))
+        if (PluginExists(m)) {
             add(m);
+            implicitSet.insert(to_lower(m));
+        }
     }
 
     // 2. Creation Club content
@@ -87,8 +90,10 @@ bool LoadOrder::Build()
         std::string line;
         while (ccc && std::getline(ccc, line)) {
             line = StripLine(line);
-            if (!line.empty() && line[0] != '#' && PluginExists(line))
+            if (!line.empty() && line[0] != '#' && PluginExists(line)) {
                 add(line);
+                implicitSet.insert(to_lower(line));
+            }
         }
     }
 
@@ -126,6 +131,7 @@ bool LoadOrder::Build()
     for (const auto& name : ordered) {
         LoadOrderEntry e;
         e.name = name;
+        e.isImplicit = implicitSet.count(to_lower(name)) > 0;
 
         PluginHeaderInfo info;
         if (read_plugin_header(find_plugin_path(name), info)) {

@@ -23,6 +23,10 @@ extern bool g_enableRuntimeRewrite;
 // Write SkippedModules.txt toggle
 extern bool g_writeSkippedModules;
 
+// Decide routing at launch from the live load order (default). When off,
+// the CSV + slot.cfg produced by csvbuilder.exe are used instead.
+extern bool g_autoRoute;
+
 // ------------------------------------------------------------
 // [Hooks] section
 // ------------------------------------------------------------

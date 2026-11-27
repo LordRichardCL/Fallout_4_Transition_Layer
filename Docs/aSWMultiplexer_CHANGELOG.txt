@@ -4,6 +4,25 @@ aSWMultiplexer - Changelog
 1.2.0 - Runtime framework review & fixes
 ----------------------------------------
 
+SIMPLE INSTALL (runtime framework, lessons from Multiplexer Renewed)
+- Automatic routing (autoroute.cpp, bAutoRoute=1 default): the DLL decides at
+  every launch which plugins go into which Dummy_*.esp from the live load
+  order. csvbuilder.exe, the CSV and slot.cfg are now optional overrides.
+  Base game / DLC / Creation Club (from Fallout4.ccc, not a fixed list),
+  dummy, protected, DLL-referenced, worldspace and override-only plugins are
+  never routed. Only enabled dummy plugins are used.
+- Multiplexer_Status.txt: a plain-language report of what happened this
+  launch (dummies installed/enabled, routing counts, hook state, lookups
+  redirected) with a "What to do" list. Updated at F4SE GameDataReady.
+- No F4SE source tree needed to build: the plugin interface is declared in
+  f4se_abi.hpp (as the Renewed recorder does). zlib is the only dependency.
+- F4SEPlugin_Version export: Next Gen F4SE (0.7.x) declines the DLL cleanly
+  (compatible with 1.10.163 only) instead of loading it.
+- F4SE messaging listener (GameDataReady) for runtime statistics.
+- BA2 discovery lists Data once per session instead of once per plugin.
+- csvbuilder.exe: its analyzer skipped every top-level GRUP without reading
+  the label, so no plugin was ever given a category. Fixed.
+
 CRASH / CORRUPTION FIXES
 - Hooking: the old SimpleTrampoline wrote a CALL (E8) instead of a JMP at the
   function entry, copied exactly 5 bytes regardless of instruction boundaries,

@@ -15,6 +15,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="autoroute.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="f4se_abi.hpp">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="detour.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -77,6 +83,9 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="autoroute.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="detour.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -141,12 +150,6 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="extern\zlib\zutil.c">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="extern\F4SE\f4se_common\Relocation.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="extern\F4SE\f4se_common\SafeWrite.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="identity.cpp">

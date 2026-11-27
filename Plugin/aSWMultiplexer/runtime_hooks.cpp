@@ -22,6 +22,7 @@ namespace
 
     std::atomic<std::uint64_t> s_rewrites{ 0 };
     std::atomic<std::uint64_t> s_fallbacks{ 0 };
+    std::string s_status = "not initialised";
 
     // ------------------------------------------------------------------------
     // LookupFormByID
@@ -84,6 +85,11 @@ namespace
     }
 }
 
+const std::string& GetRuntimeHookStatus()
+{
+    return s_status;
+}
+
 RuntimeHookStats GetRuntimeHookStats()
 {
     RuntimeHookStats s;
@@ -99,12 +105,15 @@ bool InitRuntimeHooks()
 
     // --- LookupFormByID ------------------------------------------------------
     if (!g_enableRuntimeRewrite) {
+        s_status = "OFF: bEnableRuntimeRewrite=0 in multiplexer.ini";
         logf("InitRuntimeHooks: bEnableRuntimeRewrite=0 - FormID hook not installed.");
     }
     else if (GetRewriteTableSize() == 0) {
+        s_status = "NOT NEEDED: no plugin was routed into a dummy plugin";
         logf("InitRuntimeHooks: rewrite table is empty - FormID hook not needed, not installed.");
     }
     else if (g_lookupFormByIDRVA == 0) {
+        s_status = "OFF: [Hooks] uLookupFormByIDRVA is not set in multiplexer.ini";
         logf("InitRuntimeHooks: LookupFormByID RVA is not configured - FormID hook not installed. "
              "Set [Hooks] uLookupFormByIDRVA in multiplexer.ini (see relocations.hpp).");
         Diagnostics_RecordEvent(DiagnosticsEventType::Warning,
@@ -116,9 +125,11 @@ bool InitRuntimeHooks()
         if (original) {
             s_originalLookupFormByID = reinterpret_cast<LookupFormByID_t>(original);
             formHookActive = true;
+            s_status = "ACTIVE";
             Diagnostics_RecordEvent(DiagnosticsEventType::Info, "LookupFormByID hook installed.");
         }
         else {
+            s_status = "FAILED: the address did not pass the safety checks (see Multiplexer.log)";
             Diagnostics_RecordEvent(DiagnosticsEventType::Error,
                 "LookupFormByID hook NOT installed (see Multiplexer.log).");
         }

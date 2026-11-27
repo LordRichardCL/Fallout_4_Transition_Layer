@@ -471,6 +471,25 @@ PluginAnalysis AnalyzePluginRecords(const std::filesystem::path& pluginPath, std
                 log << "ANALYZE: Invalid GRUP size in " << pluginPath.filename().string() << "\n";
                 break;
             }
+            // Top-level groups (type 0) are labelled with the record type they
+            // contain. The records live INSIDE the group, so skipping the group
+            // without reading its label meant no category was ever detected.
+            if (offset + 16 <= fileSize && groupSize > sizeof(RecordHeader)) {
+                const char* label = &data[offset + 8];
+                std::uint32_t groupType = *reinterpret_cast<std::uint32_t*>(&data[offset + 12]);
+                if (groupType == 0) {
+                    char lsig[4] = { label[0], label[1], label[2], label[3] };
+                    if (IsSignature(lsig, "WRLD") || IsSignature(lsig, "CELL")) {
+                        result.touchesWorldspace = true;
+                        result.worldspaceSigs.emplace_back(std::string(lsig, lsig + 4));
+                    }
+                    else if (IsSignature(lsig, "WEAP")) result.hasWeapons = true;
+                    else if (IsSignature(lsig, "ARMO")) result.hasArmor = true;
+                    else if (IsSignature(lsig, "KYWD")) result.hasKeywords = true;
+                    else if (IsSignature(lsig, "LVLI")) result.hasLeveledLists = true;
+                }
+            }
+
             offset += groupSize;
             continue;
         }

@@ -22,3 +22,6 @@ struct RuntimeHookStats
     std::uint64_t fallbacks = 0;          // redirected lookup returned null -> used original ID
 };
 RuntimeHookStats GetRuntimeHookStats();
+
+// One-line, user-facing description of the FormID hook state.
+const std::string& GetRuntimeHookStatus();

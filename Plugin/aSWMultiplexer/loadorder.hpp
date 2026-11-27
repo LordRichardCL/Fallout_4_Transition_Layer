@@ -31,6 +31,7 @@ struct LoadOrderEntry
     std::string   name;
     bool          isLight = false;
     bool          isMaster = false;
+    bool          isImplicit = false;  // base game, DLC or Creation Club: never multiplexed
     std::uint8_t  fileIndex = 0xFF;    // valid when !isLight
     std::uint16_t lightIndex = 0xFFFF; // valid when isLight
     std::vector<std::string> masters;

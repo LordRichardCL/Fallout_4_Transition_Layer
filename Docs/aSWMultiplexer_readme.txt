@@ -105,7 +105,17 @@ This gives maximum stability, capacity, and compatibility.
 • Lightweight, safe, and fast
 
 📦 Installation
-- Install F4SE.
+Simple install (recommended):
+- Install F4SE (Fallout 4 1.10.163).
+- Install this mod with your mod manager (or extract it into Fallout 4\Data).
+- Enable the Dummy_*.esp plugins.
+- Start the game through F4SE. That's it: the plugin works out the routing
+  from your load order at every launch. No csvbuilder run, nothing to
+  regenerate after you add or remove mods.
+- Open Data\F4SE\Plugins\Multiplexer\Multiplexer_Status.txt to see what it
+  did and whether anything still needs your attention.
+
+Manual / legacy steps (only needed for bAutoRoute=0 or a manual install):
 - Extract this mod’s ZIP archive into your Fallout 4 directory.
 Your folder structure should look like:
 Fallout 4/
@@ -114,10 +124,10 @@ Fallout 4/
       └─ Plugins/
          ├─ aSWMultiplexer.dll
          └─ Multiplexer/
-             ├─ multiplexer.ini
-             ├─ loadorder_mapped_filtered_clean.csv   (from csvbuilder.exe)
-             ├─ slot.cfg                              (from csvbuilder.exe)
-             └─ protected_plugins.json                (optional)
+             ├─ multiplexer.ini                       (optional, defaults are safe)
+             ├─ protected_plugins.json                (optional)
+             ├─ loadorder_mapped_filtered_clean.csv   (optional, bAutoRoute=0 only)
+             └─ slot.cfg                              (optional, bAutoRoute=0 only)
 └─ Tools/
    └─ Dummy Plugins/
        ├─ Dummy_Weapons_01.esp
@@ -149,6 +159,7 @@ bShowConsole=0
 bScanOnStartup=1
 bEnableRuntimeRewrite=1
 bWriteSkippedModules=1
+bAutoRoute=1
 sCSVPath=
 bEnableExperimentalFeatures=0
 
@@ -163,7 +174,8 @@ on any other runtime, because hook addresses are version specific.
 
 
 
-🧪 CSV Builder Tool (csvbuilder.exe)
+🧪 CSV Builder Tool (csvbuilder.exe) - optional since 1.2.0
+Only needed to pin a hand-made routing (set bAutoRoute=0).
 Located in:
 Tools\csvbuilder.exe
 
