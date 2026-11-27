@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "csv.hpp"
+#include "csv_loader.hpp"   // split_csv_line (quote-aware)
 
 #include <fstream>
 #include <sstream>
@@ -20,30 +21,18 @@ std::vector<std::unordered_map<std::string, std::string>> read_csv(const std::st
         return rows; // no header line
     }
 
-    // Parse header columns
-    std::vector<std::string> headers;
-    {
-        std::stringstream ss(headerLine);
-        std::string col;
-        while (std::getline(ss, col, ',')) {
-            headers.push_back(trim(col));   // trim comes from utils.cpp
-        }
-    }
+    // Parse header columns (quote-aware: csvbuilder quotes every field and
+    // the Mods column contains commas).
+    const std::vector<std::string> headers = split_csv_line(headerLine);
 
     // Parse each subsequent line
     std::string line;
     while (std::getline(file, line)) {
-        std::stringstream ss(line);
-        std::string value;
+        const std::vector<std::string> values = split_csv_line(line);
         std::unordered_map<std::string, std::string> row;
-        size_t colIndex = 0;
 
-        while (std::getline(ss, value, ',')) {
-            if (colIndex < headers.size()) {
-                row[headers[colIndex]] = trim(value);   // trim comes from utils.cpp
-            }
-            ++colIndex;
-        }
+        for (std::size_t col = 0; col < values.size() && col < headers.size(); ++col)
+            row[headers[col]] = values[col];
 
         if (!row.empty()) {
             rows.push_back(std::move(row));

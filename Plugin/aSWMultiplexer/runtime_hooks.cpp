@@ -1,117 +1,146 @@
 #include "pch.h"
 
 #include "runtime_hooks.hpp"
-#include "injector.hpp"      // For ResolveAndRewriteFormID / InitInjectionContext
-#include "log.hpp"
-#include "diagnostics.h"
 #include "config.hpp"
+#include "detour.hpp"
+#include "diagnostics.h"
+#include "identity.h"
+#include "injector.hpp"
+#include "log.hpp"
+#include "relocations.hpp"
+#include "utils.hpp"
 
+#include <atomic>
 
-// Include your F4SE trampoline header here.
-// #include "f4se_common/BranchTrampoline.h"
-// #include "f4se_common/SafeWrite.h"
-// etc.
+std::unordered_map<std::string, std::string> g_pluginAliasMap;
 
-// --------------------------------------------------------------------------
-// Global hook pointers
-// --------------------------------------------------------------------------
-
-// Example target signature: adjust if needed to match the real function.
-using LookupFormByID_t = TESForm * (*)(std::uint32_t formID);
-
-// Pointer to the original game function.
-static LookupFormByID_t g_LookupFormByID_Original = nullptr;
-// --------------------------------------------------------------------------
-// Detour: wraps the game's lookup function and applies FormID rewrites
-// --------------------------------------------------------------------------
-
-// This is the function that will be called instead of the original.
-// It calls ResolveAndRewriteFormID, then forwards to the original.
-static TESForm* LookupFormByID_Detour(std::uint32_t formID)
+namespace
 {
-    // Let the injection subsystem decide whether to rewrite.
-    std::uint32_t rewritten = ResolveAndRewriteFormID(formID);
+    LookupFormByID_t    s_originalLookupFormByID = nullptr;
+    LookupModByName_t   s_originalLookupModByName = nullptr;
+    GetLoadedModIndex_t s_originalGetLoadedModIndex = nullptr;
 
-    if (rewritten != formID) {
-        Diagnostics_RecordEvent(
-            DiagnosticsEventType::Info,
-            "LookupFormByID detour: rewriting FormID from 0x" +
-            std::to_string(formID) + " to 0x" + std::to_string(rewritten)
-        );
+    std::atomic<std::uint64_t> s_rewrites{ 0 };
+    std::atomic<std::uint64_t> s_fallbacks{ 0 };
 
-        if (g_eslDebug) {
-            logf("LookupFormByID detour: %08X -> %08X", formID, rewritten);
+    // ------------------------------------------------------------------------
+    // LookupFormByID
+    //
+    // Hot path: called many thousands of times per second from several
+    // threads. No allocation, no locks, no logging unless ESL debug is on.
+    //
+    // Safety: the dummy plugins are empty until real injection exists, so a
+    // rewritten ID may not resolve. In that case fall back to the original ID
+    // instead of returning null (the old hook turned every mapped form into
+    // "not found", breaking any mod that looked it up).
+    // ------------------------------------------------------------------------
+    TESForm* Hook_LookupFormByID(std::uint32_t formID)
+    {
+        const std::uint32_t rewritten = ResolveAndRewriteFormID(formID);
+
+        if (rewritten != formID) {
+            if (TESForm* form = s_originalLookupFormByID(rewritten)) {
+                s_rewrites.fetch_add(1, std::memory_order_relaxed);
+                if (g_eslDebug)
+                    logf("Hook_LookupFormByID: %08X -> %08X", formID, rewritten);
+                return form;
+            }
+            s_fallbacks.fetch_add(1, std::memory_order_relaxed);
         }
+
+        return s_originalLookupFormByID(formID);
     }
 
-    // Call the original function with the possibly rewritten ID.
-    if (!g_LookupFormByID_Original) {
-        // Safety: if somehow the original isn't set, log and bail.
-        logf("ERROR: g_LookupFormByID_Original is null in detour; returning nullptr.");
-        return nullptr;
+    // ------------------------------------------------------------------------
+    // Alias hooks (disabled by default, see relocations.hpp)
+    // ------------------------------------------------------------------------
+    const char* ResolvePluginAlias(const char* name)
+    {
+        if (!name)
+            return nullptr;
+
+        auto it = g_pluginAliasMap.find(to_lower(name));
+        if (it == g_pluginAliasMap.end())
+            return name;
+
+        if (g_debugLogging)
+            logf("Alias: '%s' -> '%s'", name, it->second.c_str());
+
+        return it->second.c_str(); // map is immutable after startup
     }
 
-    return g_LookupFormByID_Original(rewritten);
+    void* Hook_LookupModByName(const char* name)
+    {
+        if (IsSystemDependentCall(name))
+            return s_originalLookupModByName(name);
+        return s_originalLookupModByName(ResolvePluginAlias(name));
+    }
+
+    UInt8 Hook_GetLoadedModIndex(const char* name)
+    {
+        if (IsSystemDependentCall(name))
+            return s_originalGetLoadedModIndex(name);
+        return s_originalGetLoadedModIndex(ResolvePluginAlias(name));
+    }
 }
-// --------------------------------------------------------------------------
-// Hook initialization
-// --------------------------------------------------------------------------
 
-// You will need to replace this with the actual address of the game's
-// LookupFormByID-equivalent function, and ensure it matches the signature.
-static constexpr std::uintptr_t kLookupFormByID_Address = 0x00000000; // TODO: set real address
+RuntimeHookStats GetRuntimeHookStats()
+{
+    RuntimeHookStats s;
+    s.rewrites = s_rewrites.load(std::memory_order_relaxed);
+    s.fallbacks = s_fallbacks.load(std::memory_order_relaxed);
+    return s;
+}
 
 bool InitRuntimeHooks()
 {
-    // Sanity: injection context must be initialized first.
-    if (!/* optional: check internal context if you expose it */ true) {
-        // You can add a dedicated function to query injection init state if desired.
-        logf("InitRuntimeHooks: WARNING: cannot verify injection context; continuing anyway.");
+    const std::uintptr_t base = Detour::ModuleBase();
+    bool formHookActive = false;
+
+    // --- LookupFormByID ------------------------------------------------------
+    if (!g_enableRuntimeRewrite) {
+        logf("InitRuntimeHooks: bEnableRuntimeRewrite=0 - FormID hook not installed.");
+    }
+    else if (GetRewriteTableSize() == 0) {
+        logf("InitRuntimeHooks: rewrite table is empty - FormID hook not needed, not installed.");
+    }
+    else if (g_lookupFormByIDRVA == 0) {
+        logf("InitRuntimeHooks: LookupFormByID RVA is not configured - FormID hook not installed. "
+             "Set [Hooks] uLookupFormByIDRVA in multiplexer.ini (see relocations.hpp).");
+        Diagnostics_RecordEvent(DiagnosticsEventType::Warning,
+            "LookupFormByID RVA not configured; runtime rewrite inactive.");
+    }
+    else {
+        void* original = Detour::Install(base + g_lookupFormByIDRVA,
+            reinterpret_cast<const void*>(&Hook_LookupFormByID), "LookupFormByID");
+        if (original) {
+            s_originalLookupFormByID = reinterpret_cast<LookupFormByID_t>(original);
+            formHookActive = true;
+            Diagnostics_RecordEvent(DiagnosticsEventType::Info, "LookupFormByID hook installed.");
+        }
+        else {
+            Diagnostics_RecordEvent(DiagnosticsEventType::Error,
+                "LookupFormByID hook NOT installed (see Multiplexer.log).");
+        }
     }
 
-    if (kLookupFormByID_Address == 0x00000000) {
-        logf("InitRuntimeHooks: ERROR: kLookupFormByID_Address is not set. Skipping hook install.");
-        Diagnostics_RecordEvent(
-            DiagnosticsEventType::Error,
-            "InitRuntimeHooks: LookupFormByID address not set; hook not installed."
-        );
-        return false;
+    // --- Alias hooks --------------------------------------------------------
+    if (g_enableAliasHooks) {
+        if (g_lookupModByNameRVA == 0 || g_getLoadedModIndexRVA == 0) {
+            logf("InitRuntimeHooks: bEnableAliasHooks=1 but alias hook RVAs are not set - skipped.");
+        }
+        else {
+            void* a = Detour::Install(base + g_lookupModByNameRVA,
+                reinterpret_cast<const void*>(&Hook_LookupModByName), "LookupModByName");
+            if (a)
+                s_originalLookupModByName = reinterpret_cast<LookupModByName_t>(a);
+
+            void* b = Detour::Install(base + g_getLoadedModIndexRVA,
+                reinterpret_cast<const void*>(&Hook_GetLoadedModIndex), "GetLoadedModIndex");
+            if (b)
+                s_originalGetLoadedModIndex = reinterpret_cast<GetLoadedModIndex_t>(b);
+        }
     }
 
-    // Cast the game function address to our function pointer type.
-    g_LookupFormByID_Original =
-        reinterpret_cast<LookupFormByID_t>(kLookupFormByID_Address);
-
-    // TODO: Use your actual trampoline / patch mechanism here.
-    // The pseudocode below assumes a BranchTrampoline-style API.
-
-    /*
-    if (!g_branchTrampoline.Create(1024 * 64)) {
-        logf("InitRuntimeHooks: ERROR: failed to create branch trampoline.");
-        Diagnostics_RecordEvent(
-            DiagnosticsEventType::Error,
-            "InitRuntimeHooks: failed to create branch trampoline."
-        );
-        return false;
-    }
-
-    // Write the detour: patch the game function to jump to our detour.
-    g_branchTrampoline.Write5Branch(
-        kLookupFormByID_Address,
-        reinterpret_cast<std::uintptr_t>(&LookupFormByID_Detour)
-    );
-    */
-
-    // For now, just log that we "initialized" the hook, even if you
-    // haven't wired the trampoline yet.
-    logf("InitRuntimeHooks: LookupFormByID hook prepared at 0x%p (original addr=0x%08X)",
-        g_LookupFormByID_Original,
-        static_cast<std::uint32_t>(kLookupFormByID_Address));
-
-    Diagnostics_RecordEvent(
-        DiagnosticsEventType::Info,
-        "InitRuntimeHooks: LookupFormByID hook initialized (trampoline wiring TBD)."
-    );
-
-    return true;
+    return formHookActive;
 }

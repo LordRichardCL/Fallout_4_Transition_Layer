@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "log.hpp"
+#include "utils.hpp"
 
 #include <fstream>
 #include <mutex>
@@ -35,7 +36,7 @@ namespace
     void ensure_log_open()
     {
         if (!gLogFile.is_open()) {
-            gLogFile.open("Data\\F4SE\\Plugins\\Multiplexer\\Multiplexer.log",
+            gLogFile.open(MultiplexerFile("Multiplexer.log"),
                 std::ios::out | std::ios::app);
         }
     }
@@ -48,7 +49,10 @@ void clear_log()
 {
     std::lock_guard<std::mutex> lock(gLogMutex);
 
-    gLogFile.open("Data\\F4SE\\Plugins\\Multiplexer\\Multiplexer.log",
+    if (gLogFile.is_open())
+        gLogFile.close();
+
+    gLogFile.open(MultiplexerFile("Multiplexer.log"),
         std::ios::out | std::ios::trunc);
 
     if (gLogFile.is_open()) {
@@ -66,12 +70,15 @@ void logf(const char* fmt, ...)
     std::lock_guard<std::mutex> lock(gLogMutex);
     ensure_log_open();
 
-    char buf[1024];
+    char buf[2048];
 
     va_list args;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
+
+    if (!gLogFile.is_open())
+        return;
 
     gLogFile << CurrentTimestamp() << buf << std::endl;
     gLogFile.flush();
@@ -84,6 +91,9 @@ void log_progress(const std::string& stage, int current, int total)
 {
     std::lock_guard<std::mutex> lock(gLogMutex);
     ensure_log_open();
+
+    if (!gLogFile.is_open())
+        return;
 
     constexpr int barWidth = 20;
     int filled = (total > 0) ? (current * barWidth / total) : 0;

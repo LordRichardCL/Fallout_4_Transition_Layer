@@ -12,18 +12,21 @@ struct RecordPayload
 {
     struct LvliEntry
     {
+        // FormID as stored in the plugin file, i.e. the high byte is an index
+        // into the plugin's own master list (NOT a runtime load-order index).
         std::uint32_t formID = 0;
         std::uint16_t level = 0;
-        std::uint16_t count = 0;
+        std::int16_t  count = 0;
+        std::uint8_t  chanceNone = 0;
     };
 
-    // Optional editor name (not currently populated by scanner, but used in logs)
+    // EDID (editor ID), if present.
     std::string editorName;
 
     // LVLI entries parsed from LVLO subrecords
     std::vector<LvliEntry> lvliEntries;
 
-    // Keyword FormIDs parsed from KWDA subrecords
+    // Keyword FormIDs parsed from KWDA subrecords (file-relative FormIDs)
     std::vector<std::uint32_t> keywordFormIDs;
 };
 
@@ -33,11 +36,26 @@ struct RecordPayload
 
 struct RawRecord
 {
+    // FormID exactly as stored in the plugin file (master-relative high byte).
+    std::uint32_t fileFormID = 0;
+
     // Local FormID (0x00FFFFFF portion only)
     std::uint32_t localFormID = 0;
 
     // Record type (fourCC: 'KYWD','WEAP','ARMO','LVLI', etc.)
     std::uint32_t type = 0;
+
+    // Record header flags
+    std::uint32_t flags = 0;
+
+    // True if this record is a NEW form owned by the plugin (high byte of the
+    // file FormID == number of masters). False means it overrides a record
+    // that belongs to one of the plugin's masters, which must never be
+    // remapped into a dummy slot.
+    bool isOwned = false;
+
+    // True if the record data was zlib-compressed on disk.
+    bool wasCompressed = false;
 
     // Parsed payload (subrecords)
     RecordPayload payload;

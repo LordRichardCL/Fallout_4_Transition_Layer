@@ -1,15 +1,17 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <algorithm>
-#include <cstring>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include <string>
-#include <cstdint>
-#include <unordered_map>
+
+#include "records.hpp"
 
 // Represents one original module (plugin) that will be multiplexed into a dummy slot.
 struct ModuleDescriptor
@@ -20,21 +22,52 @@ struct ModuleDescriptor
     // Maps local form IDs (from the source module) to composed target FormIDs in the dummy slot.
     std::unordered_map<std::uint32_t, std::uint32_t> formIdMap;
 
-    // ESL support
-    bool isESL = false;
-    std::uint16_t eslSlot = 0;     // FE slot index (0–4095) if isESL
+    // --- Plugin header (filled by scan_plugin_metadata) ---
+    bool headerScanned = false;
+    bool isESL = false;                                // light plugin (ESL flag or .esl extension)
+    bool isMaster = false;                             // ESM flag or .esm/.esl extension
+    std::vector<std::string> masters;                  // MAST list, in file order
 
-    // Original plugin index (for runtime rewrite)
-    uint8_t originalFileIndex = 0;
+    // --- Runtime load order (filled from the load order resolver) ---
+    bool isActive = false;                             // present in the active load order
+    std::uint8_t  originalFileIndex = 0xFF;            // runtime index for full plugins
+    std::uint16_t eslSlot = 0;                         // runtime FE-slot (0x000-0xFFF) for light plugins
 
-    // Worldspace content flag: set if any worldspace-like records are detected.
-    bool containsWorldspace = false;
+    // --- Routing (filled from the CSV) ---
+    std::string   dummyPlugin;                         // CSV DummySlot assigned to this module
+    std::uint8_t  targetFileIndex = 0xFF;              // runtime index of dummyPlugin
+
+    // --- Exclusions ---
+    bool containsWorldspace = false;                   // WRLD/CELL content detected
+    bool isProtected = false;                          // listed in protected_plugins.json
+    bool isSystemDependent = false;                    // referenced by an F4SE DLL
+
+    // --- Record cache (filled once by scan_plugin_records) ---
+    bool recordsScanned = false;
+    std::vector<RawRecord> records;
+    std::size_t overrideCount = 0;                     // records that override master forms
+    std::size_t compressedCount = 0;
+
+    // Runtime FormID of a record owned by this module.
+    std::uint32_t RuntimeFormID(std::uint32_t localFormID) const
+    {
+        if (isESL)
+            return 0xFE000000u | (std::uint32_t(eslSlot & 0x0FFFu) << 12) | (localFormID & 0x0FFFu);
+        return (std::uint32_t(originalFileIndex) << 24) | (localFormID & 0x00FFFFFFu);
+    }
+
+    // True if this module should take part in FormID rewriting.
+    bool IsMultiplexable() const
+    {
+        return isActive && !containsWorldspace && !isProtected && !isSystemDependent &&
+               targetFileIndex != 0xFF;
+    }
 };
 
 // Represents one dummy file index where multiple modules are multiplexed.
 struct SlotDescriptor
 {
-    std::uint8_t fileIndex = 0;                        // Target dummy file index (0x00..0xFE)
+    std::uint8_t fileIndex = 0;                        // Fallback dummy file index from slot.cfg
     std::vector<ModuleDescriptor> modules;             // Modules multiplexed into this slot
 };
 

@@ -1,12 +1,14 @@
 #include "pch.h"
 #include "config.hpp"
 #include "log.hpp"
+#include "relocations.hpp"
+#include "utils.hpp"
 
 #include <windows.h>
-#include <string>
-#include <unordered_set>
 #include <fstream>
 #include <sstream>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 // ------------------------------------------------------------
@@ -22,76 +24,127 @@ bool g_writeSkippedModules = true;
 std::string g_targetModule;
 std::string g_csvPath;
 
+std::uintptr_t g_lookupFormByIDRVA = Reloc::kLookupFormByID_RVA;
+std::uintptr_t g_lookupModByNameRVA = 0;
+std::uintptr_t g_getLoadedModIndexRVA = 0;
+bool g_enableAliasHooks = false;
+
 // ------------------------------------------------------------
-// Protected plugin whitelist storage
+// Protected plugin whitelist storage (lower-case names)
 // ------------------------------------------------------------
 static std::unordered_set<std::string> g_protectedPlugins;
 
-// Forward declaration
-void LoadProtectedPluginWhitelist();
+static std::string IniPath()
+{
+    return MultiplexerFile("multiplexer.ini").string();
+}
+
+static std::string ReadIniString(const char* section, const char* key, const char* def)
+{
+    char buf[1024] = {};
+    GetPrivateProfileStringA(section, key, def, buf, sizeof(buf), IniPath().c_str());
+
+    // Strip trailing inline comments ("value ; comment")
+    std::string v = buf;
+    std::size_t sc = v.find(';');
+    if (sc != std::string::npos)
+        v.erase(sc);
+    return trim(v);
+}
+
+static bool ReadIniBool(const char* section, const char* key, bool def)
+{
+    return GetPrivateProfileIntA(section, key, def ? 1 : 0, IniPath().c_str()) != 0;
+}
+
+// Accepts "0x1234ABCD", "1234ABCD" (hex) or empty (= default).
+static std::uintptr_t ReadIniHex(const char* section, const char* key, std::uintptr_t def)
+{
+    std::string v = ReadIniString(section, key, "");
+    if (v.empty())
+        return def;
+
+    try {
+        return static_cast<std::uintptr_t>(std::stoull(v, nullptr, 16));
+    }
+    catch (...) {
+        logf("Config: invalid hex value for [%s] %s = '%s' - using default.", section, key, v.c_str());
+        return def;
+    }
+}
 
 // ------------------------------------------------------------
 // LoadConfig() - reads multiplexer.ini
 // ------------------------------------------------------------
 void LoadConfig()
 {
-    const std::string iniPath = "Data\\F4SE\\Plugins\\Multiplexer\\multiplexer.ini";
+    const std::string iniPath = IniPath();
+
+    {
+        std::ifstream probe(iniPath);
+        if (!probe)
+            logf("Config: %s not found - using defaults.", iniPath.c_str());
+    }
 
     // Read booleans
-    g_debugLogging = GetPrivateProfileIntA("General", "bEnableDebugLogging", 0, iniPath.c_str()) != 0;
-    g_scanOnStartup = GetPrivateProfileIntA("General", "bScanOnStartup", 1, iniPath.c_str()) != 0;
-    g_eslDebug = GetPrivateProfileIntA("General", "bEnableESLDebug", 0, iniPath.c_str()) != 0;
-    g_showConsole = GetPrivateProfileIntA("General", "bShowConsole", 0, iniPath.c_str()) != 0;
-
-    g_enableRuntimeRewrite =
-        GetPrivateProfileIntA("General", "bEnableRuntimeRewrite", 1, iniPath.c_str()) != 0;
-
-    g_writeSkippedModules =
-        GetPrivateProfileIntA("General", "bWriteSkippedModules", 1, iniPath.c_str()) != 0;
+    g_debugLogging = ReadIniBool("General", "bEnableDebugLogging", false);
+    g_scanOnStartup = ReadIniBool("General", "bScanOnStartup", true);
+    g_eslDebug = ReadIniBool("General", "bEnableESLDebug", false);
+    g_showConsole = ReadIniBool("General", "bShowConsole", false);
+    g_enableRuntimeRewrite = ReadIniBool("General", "bEnableRuntimeRewrite", true);
+    g_writeSkippedModules = ReadIniBool("General", "bWriteSkippedModules", true);
 
     // Read strings
-    char buf[512] = {};
+    g_targetModule = ReadIniString("General", "sTargetModule", "");
+    g_csvPath = ReadIniString("General", "sCSVPath", "");
 
-    GetPrivateProfileStringA("General", "sTargetModule", "", buf, sizeof(buf), iniPath.c_str());
-    g_targetModule = buf;
-
-    GetPrivateProfileStringA("General", "sCSVPath", "", buf, sizeof(buf), iniPath.c_str());
-    g_csvPath = buf;
-
-    // Idiot-proofing: If CSV path is empty, auto-fill default
+    // If CSV path is empty, auto-fill default
     if (g_csvPath.empty()) {
-        g_csvPath = "Data\\F4SE\\Plugins\\Multiplexer\\loadorder_mapped_filtered_clean.csv";
+        g_csvPath = MultiplexerFile("loadorder_mapped_filtered_clean.csv").string();
         logf("No CSV path specified in INI - using default: %s", g_csvPath.c_str());
     }
 
-    // Log final configuration
-    logf("Config loaded: Debug=%s, ScanOnStartup=%s, ESLDebug=%s, ShowConsole=%s, RuntimeRewrite=%s",
-        g_debugLogging ? "YES" : "NO",
-        g_scanOnStartup ? "YES" : "NO",
-        g_eslDebug ? "YES" : "NO",
-        g_showConsole ? "YES" : "NO",
-        g_enableRuntimeRewrite ? "YES" : "NO");
+    // [Hooks]
+    g_lookupFormByIDRVA = ReadIniHex("Hooks", "uLookupFormByIDRVA", Reloc::kLookupFormByID_RVA);
+    g_enableAliasHooks = ReadIniBool("Hooks", "bEnableAliasHooks", false);
+    g_lookupModByNameRVA = ReadIniHex("Hooks", "uLookupModByNameRVA", 0);
+    g_getLoadedModIndexRVA = ReadIniHex("Hooks", "uGetLoadedModIndexRVA", 0);
 
-    logf("Configuration loaded:");
+    logf("Configuration loaded (%s):", iniPath.c_str());
     logf("  Debug Logging: %s", g_debugLogging ? "ENABLED" : "DISABLED");
     logf("  ESL Debug: %s", g_eslDebug ? "ENABLED" : "DISABLED");
+    logf("  Show Console: %s", g_showConsole ? "YES" : "NO");
     logf("  Scan On Startup: %s", g_scanOnStartup ? "YES" : "NO");
     logf("  Target Module: '%s'", g_targetModule.empty() ? "<none>" : g_targetModule.c_str());
     logf("  CSV Path: '%s'", g_csvPath.c_str());
     logf("  Runtime Rewrite: %s", g_enableRuntimeRewrite ? "ENABLED" : "DISABLED");
     logf("  Write Skipped Modules: %s", g_writeSkippedModules ? "ENABLED" : "DISABLED");
+    logf("  LookupFormByID RVA: 0x%llX", static_cast<unsigned long long>(g_lookupFormByIDRVA));
+    logf("  Alias Hooks: %s (LookupModByName=0x%llX, GetLoadedModIndex=0x%llX)",
+        g_enableAliasHooks ? "ENABLED" : "DISABLED",
+        static_cast<unsigned long long>(g_lookupModByNameRVA),
+        static_cast<unsigned long long>(g_getLoadedModIndexRVA));
 
     // Load protected plugin whitelist
     LoadProtectedPluginWhitelist();
 }
 
 // ------------------------------------------------------------
-// Minimal JSON parser for protected_plugins.json
+// Minimal JSON scanner for protected_plugins.json
+//
+// The old extractor took every quoted string containing a '.', so a
+// "reason" value such as "Needed by F4SE plugin X.dll" became a protected
+// "plugin", and escaped quotes broke the parse. We now collect only strings
+// that look like plugin filenames (.esp/.esm/.esl), handle escapes, and
+// compare case-insensitively. Both object keys and array values work:
+//
+//   { "protected": ["A.esp", "B.esm"] }
+//   { "A.esp": { "reason": "..." } }
 // ------------------------------------------------------------
 
-static std::string ReadFileToString(const std::string& path)
+static std::string ReadFileToString(const std::filesystem::path& path)
 {
-    std::ifstream file(path);
+    std::ifstream file(path, std::ios::binary);
     if (!file.is_open())
         return "";
 
@@ -100,38 +153,36 @@ static std::string ReadFileToString(const std::string& path)
     return buffer.str();
 }
 
-static std::vector<std::string> ExtractJsonKeys(const std::string& json)
+static std::vector<std::string> ExtractPluginNames(const std::string& json)
 {
-    std::vector<std::string> keys;
+    std::vector<std::string> names;
 
-    size_t pos = 0;
-    while (true)
+    std::size_t i = 0;
+    while (i < json.size())
     {
-        size_t start = json.find('"', pos);
-        if (start == std::string::npos)
-            break;
-
-        size_t end = json.find('"', start + 1);
-        if (end == std::string::npos)
-            break;
-
-        std::string key = json.substr(start + 1, end - start - 1);
-        pos = end + 1;
-
-        if (key == "_comment")
+        if (json[i] != '"') {
+            ++i;
             continue;
+        }
 
-        if (key.empty())
-            continue;
+        std::string value;
+        ++i;
+        while (i < json.size() && json[i] != '"') {
+            if (json[i] == '\\' && i + 1 < json.size()) {
+                value.push_back(json[i + 1]);
+                i += 2;
+                continue;
+            }
+            value.push_back(json[i++]);
+        }
+        ++i; // closing quote
 
-        if (key == "protected" || key == "injectable" || key == "reason")
-            continue;
-
-        if (key.find('.') != std::string::npos)
-            keys.push_back(key);
+        value = trim(value);
+        if (iends_with(value, ".esp") || iends_with(value, ".esm") || iends_with(value, ".esl"))
+            names.push_back(to_lower(value));
     }
 
-    return keys;
+    return names;
 }
 
 // ------------------------------------------------------------
@@ -139,23 +190,31 @@ static std::vector<std::string> ExtractJsonKeys(const std::string& json)
 // ------------------------------------------------------------
 void LoadProtectedPluginWhitelist()
 {
-    const std::string path =
-        "Data\\F4SE\\Plugins\\Multiplexer\\extern\\Whitelist\\protected_plugins.json";
+    g_protectedPlugins.clear();
 
-    logf("Loading protected plugin whitelist from: %s", path.c_str());
+    // csvbuilder.exe reads Multiplexer\protected_plugins.json; earlier plugin
+    // builds read Multiplexer\extern\Whitelist\protected_plugins.json.
+    // Accept both so the two tools always agree.
+    const std::filesystem::path candidates[] = {
+        MultiplexerFile("protected_plugins.json"),
+        MultiplexerDir() / "extern" / "Whitelist" / "protected_plugins.json",
+    };
 
-    std::string json = ReadFileToString(path);
-    if (json.empty())
-    {
-        logf("WARNING: Could not read protected_plugins.json or file is empty.");
-        return;
+    bool anyFound = false;
+    for (const auto& path : candidates) {
+        std::string json = ReadFileToString(path);
+        if (json.empty())
+            continue;
+
+        anyFound = true;
+        for (auto& name : ExtractPluginNames(json))
+            g_protectedPlugins.insert(std::move(name));
+
+        logf("Protected plugin whitelist read from: %s", path.string().c_str());
     }
 
-    std::vector<std::string> keys = ExtractJsonKeys(json);
-
-    g_protectedPlugins.clear();
-    for (std::size_t i = 0; i < keys.size(); ++i)
-        g_protectedPlugins.insert(keys[i]);
+    if (!anyFound)
+        logf("Protected plugin whitelist: no protected_plugins.json found (optional).");
 
     logf("Protected plugin whitelist loaded: %zu entries", g_protectedPlugins.size());
 }
@@ -165,5 +224,5 @@ void LoadProtectedPluginWhitelist()
 // ------------------------------------------------------------
 bool IsPluginProtected(const std::string& pluginName)
 {
-    return g_protectedPlugins.find(pluginName) != g_protectedPlugins.end();
+    return g_protectedPlugins.find(to_lower(pluginName)) != g_protectedPlugins.end();
 }

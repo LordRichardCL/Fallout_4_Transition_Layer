@@ -8,15 +8,99 @@
 #include "config.hpp"
 #include "records.hpp"
 #include "diagnostics.h"
+#include "identity.h"
+#include "loadorder.hpp"
+#include "utils.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <map>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
-#include <fstream>
 
-// Injection subsystem context
-static InjectionContext g_injectionContext;
+// ============================================================================
+// Runtime rewrite table
+//
+// Built once at startup, then published through an atomic pointer and never
+// modified again, so the LookupFormByID hook can read it from any thread
+// without locks. The old implementation linearly scanned every module on
+// every lookup, wrote to an unsynchronised static std::unordered_set from the
+// hook, and kept a pointer to a SlotDescriptor that lived on the stack of
+// F4SEPlugin_Load (dangling as soon as Load returned).
+// ============================================================================
+
+namespace
+{
+    struct RewriteTable
+    {
+        std::unordered_map<std::uint32_t, std::uint32_t> map; // runtime source FormID -> target FormID
+    };
+
+    std::atomic<const RewriteTable*> g_rewriteTable{ nullptr };
+    InjectionContext g_injectionContext;
+
+    // FormIDs below 0x800 are reserved by the engine in every plugin.
+    constexpr std::uint32_t kFirstAllocatableLocalID = 0x000800u;
+    constexpr std::uint32_t kLastAllocatableLocalID = 0x00FFFFFFu;
+
+    std::string to_hex(std::uint32_t value)
+    {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "%08X", value);
+        return buf;
+    }
+
+    std::uint32_t LocalKey(const ModuleDescriptor& m, const RawRecord& r)
+    {
+        return m.isESL ? (r.localFormID & 0x00000FFFu) : (r.localFormID & 0x00FFFFFFu);
+    }
+
+    // Translate a file-relative reference from module 'm' to a runtime FormID,
+    // then through the rewrite table. Returns 0 if it cannot be resolved.
+    std::uint32_t remap_reference(const ModuleDescriptor& m, std::uint32_t fileFormID)
+    {
+        const LoadOrderEntry* self = GetLoadOrder().Find(m.name);
+        if (!self)
+            return 0;
+
+        const std::uint32_t runtimeID = GetLoadOrder().FileToRuntimeFormID(*self, fileFormID);
+        if (!runtimeID)
+            return 0;
+
+        return ResolveAndRewriteFormID(runtimeID);
+    }
+
+    bool inject_single_record_stub(const ModuleDescriptor& m, const RawRecord& r, std::uint32_t targetFormID)
+    {
+        if (g_debugLogging) {
+            logf("Stub inject: module=%s, type=%.4s, source=%08X, target=%08X, editorID=%s",
+                m.name.c_str(),
+                reinterpret_cast<const char*>(&r.type),
+                m.RuntimeFormID(r.localFormID),
+                targetFormID,
+                r.payload.editorName.c_str());
+        }
+
+        for (const auto& entry : r.payload.lvliEntries) {
+            const std::uint32_t remapped = remap_reference(m, entry.formID);
+            if (remapped != 0) {
+                Diagnostics_RecordPluginLVLIRemap(m.name);
+                if (g_eslDebug) {
+                    logf("  LVLI entry (%s): file %08X -> runtime %08X",
+                        m.isESL ? "ESL" : "STD", entry.formID, remapped);
+                }
+            }
+        }
+
+        return true;
+    }
+}
+
+// ============================================================================
+// Context / rewrite
+// ============================================================================
 
 void InitInjectionContext(
     const SlotDescriptor& slot,
@@ -25,8 +109,33 @@ void InitInjectionContext(
     g_injectionContext.slot = &slot;
     g_injectionContext.modules = &modules;
 
-    logf("Injection subsystem initialized: %zu modules, slot fileIndex=0x%02X",
-        modules.size(), slot.fileIndex);
+    auto* table = new RewriteTable();
+    for (const auto& m : modules) {
+        if (!m.IsMultiplexable())
+            continue;
+
+        for (const auto& kv : m.formIdMap) {
+            const std::uint32_t source = m.RuntimeFormID(kv.first);
+            auto ins = table->map.emplace(source, kv.second);
+            if (!ins.second) {
+                Diagnostics_RecordMappingIssue("Duplicate runtime source FormID " + to_hex(source) +
+                    " (module " + m.name + ")");
+            }
+        }
+    }
+
+    // Publish. Any previous table is intentionally leaked: another thread may
+    // still be reading it, and this only happens once per session.
+    g_rewriteTable.store(table, std::memory_order_release);
+
+    logf("Injection subsystem initialized: %zu modules, %zu FormIDs in rewrite table.",
+        modules.size(), table->map.size());
+}
+
+std::size_t GetRewriteTableSize()
+{
+    const RewriteTable* t = g_rewriteTable.load(std::memory_order_acquire);
+    return t ? t->map.size() : 0;
 }
 
 std::string ExplainFormIDRewrite(uint32_t originalFormID, uint32_t rewrittenFormID)
@@ -34,405 +143,234 @@ std::string ExplainFormIDRewrite(uint32_t originalFormID, uint32_t rewrittenForm
     if (originalFormID == rewrittenFormID)
         return "FormID was not rewritten (no mapping applied).";
 
-    return "FormID was rewritten from " +
-        std::to_string(originalFormID) + " to " +
-        std::to_string(rewrittenFormID) +
+    return "FormID was rewritten from " + to_hex(originalFormID) + " to " +
+        to_hex(rewrittenFormID) +
         " based on module formIdMap mapping into the dummy slot.";
 }
 
-namespace
-{
-    static std::string to_hex(uint32_t value)
-    {
-        char buf[9];
-        buf[0] = 0;
-        std::sprintf(buf, "%08X", value);
-        return std::string(buf);
-    }
-
-    struct DecodedFormID
-    {
-        uint32_t original;
-        uint8_t pluginIndex;
-        uint32_t localID;
-
-        bool isESL;
-        uint16_t eslSlot;
-
-        bool isLocal;
-    };
-
-    static DecodedFormID DecodeFormID(uint32_t formID)
-    {
-        DecodedFormID out;
-        out.original = formID;
-
-        out.pluginIndex = uint8_t((formID >> 24) & 0xFF);
-        out.localID = formID & 0x00FFFFFFu;
-
-        out.isLocal = (out.pluginIndex == 0x00);
-        out.isESL = false;
-        out.eslSlot = 0;
-
-        if (out.pluginIndex == 0xFE)
-        {
-            out.isESL = true;
-            out.eslSlot = uint16_t((out.localID >> 12) & 0x0FFFu);
-            out.localID = out.localID & 0x0FFFu;
-        }
-
-        return out;
-    }
-
-    static const ModuleDescriptor* FindModuleForDecodedID(const DecodedFormID& id)
-    {
-        if (!g_injectionContext.modules)
-            return 0;
-
-        const std::vector<ModuleDescriptor>& mods = *g_injectionContext.modules;
-
-        for (std::size_t i = 0; i < mods.size(); ++i)
-        {
-            const ModuleDescriptor& m = mods[i];
-
-            if (m.containsWorldspace)
-                continue;
-
-            if (m.isESL && id.isESL && id.pluginIndex == 0xFE && id.eslSlot == m.eslSlot)
-                return &m;
-
-            if (!m.isESL && !id.isESL && id.pluginIndex == m.originalFileIndex)
-                return &m;
-        }
-
-        return 0;
-    }
-
-    static bool IsFormIDInSlot(const DecodedFormID& id)
-    {
-        if (!g_injectionContext.modules)
-            return false;
-
-        const std::vector<ModuleDescriptor>& mods = *g_injectionContext.modules;
-
-        for (std::size_t i = 0; i < mods.size(); ++i)
-        {
-            const ModuleDescriptor& m = mods[i];
-
-            if (m.containsWorldspace)
-                continue;
-
-            if (!m.isESL && !id.isESL && id.pluginIndex == m.originalFileIndex)
-                return true;
-
-            if (m.isESL && id.isESL && id.eslSlot == m.eslSlot)
-                return true;
-        }
-
-        return false;
-    }
-
-    static void ReportMissingMapping(const ModuleDescriptor* mod, uint32_t localKey)
-    {
-        static std::unordered_set<unsigned long long> reported;
-
-        unsigned long long key =
-            (unsigned long long)(reinterpret_cast<std::uintptr_t>(mod)) << 32 |
-            (unsigned long long)localKey;
-
-        if (reported.find(key) != reported.end())
-            return;
-
-        reported.insert(key);
-
-        logf("WARNING: Missing mapping for module=%s localKey=%06X",
-            mod->name.c_str(), localKey);
-    }
-
-    inline std::uint32_t compose_formid(std::uint32_t virtualID, std::uint32_t local)
-    {
-        return (virtualID << 24) | (local & 0x00FFFFFFu);
-    }
-
-    inline std::uint32_t remap_lvli_ref(
-        std::uint32_t refFormID,
-        const std::unordered_map<std::uint32_t, std::uint32_t>& formIdMap,
-        bool isESL,
-        std::uint16_t eslSlot)
-    {
-        const std::uint32_t hi = (refFormID & 0xFF000000u);
-        const std::uint32_t local = (refFormID & 0x00FFFFFFu);
-
-        if (!isESL)
-        {
-            if (hi == 0x00000000u)
-            {
-                std::unordered_map<std::uint32_t, std::uint32_t>::const_iterator it =
-                    formIdMap.find(local);
-                if (it != formIdMap.end())
-                    return it->second;
-            }
-            return refFormID;
-        }
-
-        if (hi == 0x00000000u)
-        {
-            const std::uint32_t compact = local & 0x00000FFFu;
-            std::unordered_map<std::uint32_t, std::uint32_t>::const_iterator it =
-                formIdMap.find(compact);
-            if (it != formIdMap.end())
-                return it->second;
-            return refFormID;
-        }
-
-        if (hi == 0xFE000000u)
-        {
-            const std::uint16_t slot = (std::uint16_t)((local >> 12) & 0x0FFFu);
-            const std::uint32_t compact = local & 0x00000FFFu;
-
-            if (slot == eslSlot)
-            {
-                std::unordered_map<std::uint32_t, std::uint32_t>::const_iterator it =
-                    formIdMap.find(compact);
-                if (it != formIdMap.end())
-                    return it->second;
-            }
-        }
-
-        return refFormID;
-    }
-
-    bool inject_single_record_stub(
-        std::uint32_t targetFormID,
-        std::uint32_t recordType,
-        const RecordPayload& payload,
-        const std::unordered_map<std::uint32_t, std::uint32_t>& formIdMap,
-        const std::string& moduleName,
-        bool isESL,
-        std::uint16_t eslSlot)
-    {
-        logf("Stub inject: module=%s, type=%08X, targetFormID=%08X, editorID=%s",
-            moduleName.c_str(),
-            recordType,
-            targetFormID,
-            payload.editorName.c_str());
-
-        for (std::size_t i = 0; i < payload.lvliEntries.size(); ++i)
-        {
-            const RecordPayload::LvliEntry& entry = payload.lvliEntries[i];
-            std::uint32_t remapped = remap_lvli_ref(entry.formID, formIdMap, isESL, eslSlot);
-            if (remapped != entry.formID && g_eslDebug)
-            {
-                logf("  LVLI entry remap (%s): %08X -> %08X",
-                    isESL ? "ESL" : "STD",
-                    entry.formID,
-                    remapped);
-            }
-        }
-
-        return true;
-    }
-
-    const CSVSlot* find_slot_for_plugin(
-        const std::vector<CSVSlot>& slots,
-        const std::string& pluginName)
-    {
-        for (std::size_t i = 0; i < slots.size(); ++i)
-        {
-            const CSVSlot& slot = slots[i];
-            for (std::size_t j = 0; j < slot.sourceMods.size(); ++j)
-            {
-                const std::string& mod = slot.sourceMods[j];
-                if (_stricmp(mod.c_str(), pluginName.c_str()) == 0)
-                    return &slot;
-            }
-        }
-        return 0;
-    }
-}
-
-// Runtime FormID rewrite
 uint32_t ResolveAndRewriteFormID(uint32_t formID)
 {
     if (!g_enableRuntimeRewrite)
         return formID;
 
-    if (!g_injectionContext.slot || !g_injectionContext.modules)
+    const RewriteTable* t = g_rewriteTable.load(std::memory_order_acquire);
+    if (!t)
         return formID;
 
-    DecodedFormID decoded = DecodeFormID(formID);
+    auto it = t->map.find(formID);
+    return it == t->map.end() ? formID : it->second;
+}
 
-    if (!IsFormIDInSlot(decoded))
-        return formID;
+// ============================================================================
+// Preparation
+// ============================================================================
 
-    const ModuleDescriptor* mod = FindModuleForDecodedID(decoded);
-    if (!mod)
-        return formID;
+void prepare_modules(SlotDescriptor& slot, const std::vector<CSVSlot>& csvSlots)
+{
+    const LoadOrder& lo = GetLoadOrder();
 
-    uint32_t localKey = mod->isESL ?
-        (decoded.localID & 0x00000FFFu) :
-        (decoded.localID & 0x00FFFFFFu);
+    for (auto& m : slot.modules) {
+        if (!scan_plugin_metadata(m.name, m)) {
+            logf("WARNING: '%s' not found in Data or has an invalid header.", m.name.c_str());
+            Diagnostics_RecordPluginSkip(m.name);
+            continue;
+        }
 
-    std::unordered_map<std::uint32_t, std::uint32_t>::const_iterator it =
-        mod->formIdMap.find(localKey);
-    if (it == mod->formIdMap.end())
-    {
-        ReportMissingMapping(mod, localKey);
-        return formID;
+        m.isProtected = IsPluginProtected(m.name);
+        m.isSystemDependent = IsSystemDependentCall(m.name.c_str());
+
+        if (const LoadOrderEntry* e = lo.Find(m.name)) {
+            m.isActive = true;
+            if (e->isLight != m.isESL) {
+                logf("WARNING: light-flag mismatch for '%s' (header=%d, load order=%d).",
+                    m.name.c_str(), m.isESL, e->isLight);
+            }
+            m.isESL = e->isLight;
+            m.originalFileIndex = e->isLight ? 0xFF : e->fileIndex;
+            m.eslSlot = e->isLight ? e->lightIndex : 0;
+        }
+        else {
+            m.isActive = false;
+        }
+
+        // Routing: which dummy plugin does this module go to?
+        if (const CSVSlot* cs = find_csv_slot_for_plugin(csvSlots, m.name)) {
+            m.dummyPlugin = cs->dummyPlugin;
+            const LoadOrderEntry* d = lo.Find(cs->dummyPlugin);
+            if (!d) {
+                logf("WARNING: dummy plugin '%s' (for '%s') is not active in the load order.",
+                    cs->dummyPlugin.c_str(), m.name.c_str());
+            }
+            else if (d->isLight) {
+                logf("WARNING: dummy plugin '%s' is ESL-flagged; dummy plugins must be full ESPs.",
+                    cs->dummyPlugin.c_str());
+            }
+            else {
+                m.targetFileIndex = d->fileIndex;
+            }
+        }
+
+        const char* reason = nullptr;
+        if (!m.isActive)               reason = "not active in load order";
+        else if (m.isProtected)        reason = "protected (protected_plugins.json)";
+        else if (m.isSystemDependent)  reason = "referenced by an F4SE DLL";
+        else if (m.dummyPlugin.empty()) reason = "not listed in the CSV";
+        else if (m.targetFileIndex == 0xFF) reason = "dummy plugin unavailable";
+
+        if (reason) {
+            logf("Module '%s': excluded from multiplexing (%s).", m.name.c_str(), reason);
+            Diagnostics_RecordEvent(DiagnosticsEventType::Info, "Excluded " + m.name + ": " + reason);
+        }
+        else if (g_eslDebug || g_debugLogging) {
+            if (m.isESL)
+                logf("Module '%s': light, FE:%03X -> %s (%02X)", m.name.c_str(), m.eslSlot,
+                    m.dummyPlugin.c_str(), m.targetFileIndex);
+            else
+                logf("Module '%s': index %02X -> %s (%02X)", m.name.c_str(), m.originalFileIndex,
+                    m.dummyPlugin.c_str(), m.targetFileIndex);
+        }
     }
-
-    uint32_t targetFormID = it->second;
-
-    if (g_eslDebug)
-    {
-        logf("Rewrite: module=%s original=%08X localKey=%06X target=%08X",
-            mod->name.c_str(),
-            formID,
-            localKey,
-            targetFormID);
-    }
-
-    return targetFormID;
 }
 
 // Mount BA2 archives
 bool mount_archives(SlotDescriptor& slot)
 {
-    for (std::size_t i = 0; i < slot.modules.size(); ++i)
-    {
-        ModuleDescriptor& m = slot.modules[i];
-        m.ba2Paths = discover_ba2s(m.name);
-        for (std::size_t j = 0; j < m.ba2Paths.size(); ++j)
-        {
-            logf("Mount BA2 (stub, no actual mount): %s", m.ba2Paths[j].c_str());
-        }
+    for (auto& m : slot.modules) {
+        if (m.ba2Paths.empty())
+            m.ba2Paths = discover_ba2s(m.name);
+        for (const auto& p : m.ba2Paths)
+            logf("Mount BA2 (stub, no actual mount): %s", p.c_str());
     }
     return true;
 }
 
-// Build form maps
+// ============================================================================
+// Form maps
+//
+// Old behaviour: target = (slot.fileIndex << 24) | (0x100 + 0x400*n + localID).
+// With full-plugin local IDs up to 0xFFFFFF this overlapped between modules
+// and overflowed into the plugin byte. inject_records() meanwhile composed
+// (virtualID << 24) where virtualID is 1001..4005, which overflows 32 bits.
+// The two halves therefore disagreed about every target FormID.
+//
+// New behaviour: each owned record is allocated the next free local ID in
+// its CSV dummy plugin (starting at 0x800). Allocation order is the slot.cfg
+// module order followed by file order, so it is deterministic for a given
+// configuration. Overrides of master records are never remapped.
+// ============================================================================
+
 bool build_form_maps(SlotDescriptor& slot)
 {
-    std::uint32_t subBase = 0x000100u;
+    std::map<std::uint8_t, std::uint32_t> nextLocal; // per target dummy plugin
+    std::size_t total = 0;
 
     log_progress("Building form maps", 0, (int)slot.modules.size());
 
     for (std::size_t mi = 0; mi < slot.modules.size(); ++mi)
     {
         ModuleDescriptor& m = slot.modules[mi];
+        m.formIdMap.clear();
 
-        if (m.containsWorldspace)
-        {
-            logf("Skipping form map build for '%s' (contains worldspace records).", m.name.c_str());
+        if (!m.isActive || m.targetFileIndex == 0xFF || m.isProtected || m.isSystemDependent) {
             log_progress("Building form maps", (int)(mi + 1), (int)slot.modules.size());
             continue;
         }
 
-        std::vector<RawRecord> recs = scan_plugin_records(m.name, m);
+        const std::vector<RawRecord>& recs = scan_plugin_records(m.name, m);
 
-        for (std::size_t ri = 0; ri < recs.size(); ++ri)
+        if (m.containsWorldspace) {
+            logf("Skipping form map build for '%s' (contains worldspace records).", m.name.c_str());
+            Diagnostics_RecordPluginSkip(m.name);
+            log_progress("Building form maps", (int)(mi + 1), (int)slot.modules.size());
+            continue;
+        }
+
+        std::uint32_t& next = nextLocal.emplace(m.targetFileIndex, kFirstAllocatableLocalID).first->second;
+
+        for (const RawRecord& r : recs)
         {
-            const RawRecord& r = recs[ri];
+            Diagnostics_RecordPluginScan(m.name);
 
-            const std::uint32_t localKey = m.isESL ?
-                (r.localFormID & 0x00000FFFu) :
-                (r.localFormID & 0x00FFFFFFu);
+            if (!r.isOwned)
+                continue; // override of a master record: leave it alone
 
-            const std::uint32_t target = compose_formid(slot.fileIndex, subBase + localKey);
+            const std::uint32_t localKey = LocalKey(m, r);
+            if (m.formIdMap.count(localKey)) {
+                Diagnostics_RecordMappingIssue("Duplicate local key " + to_hex(localKey) + " in " + m.name);
+                continue;
+            }
 
-            std::pair<std::unordered_map<std::uint32_t, std::uint32_t>::iterator, bool> ins =
-                m.formIdMap.insert(std::make_pair(localKey, target));
-            if (!ins.second && g_eslDebug)
-            {
-                logf("WARNING: Duplicate local key %06X in module '%s' (ESL=%s)",
-                    localKey,
-                    m.name.c_str(),
-                    m.isESL ? "YES" : "NO");
+            if (next > kLastAllocatableLocalID) {
+                Diagnostics_RecordMappingIssue("Dummy plugin " + m.dummyPlugin + " is full; " +
+                    m.name + " only partially mapped.");
+                logf("ERROR: dummy plugin '%s' has run out of FormIDs.", m.dummyPlugin.c_str());
+                break;
+            }
+
+            const std::uint32_t target = (std::uint32_t(m.targetFileIndex) << 24) | next++;
+            m.formIdMap.emplace(localKey, target);
+
+            if (g_eslDebug) {
+                Diagnostics_RecordFormIDTrace(m.name, m.RuntimeFormID(localKey), localKey, target,
+                    m.isESL, m.dummyPlugin, "owned record mapped into dummy plugin");
             }
         }
 
-        logf("Form map built for %s: %zu entries", m.name.c_str(), m.formIdMap.size());
+        total += m.formIdMap.size();
+        logf("Form map built for %s: %zu entries (%zu overrides left untouched)",
+            m.name.c_str(), m.formIdMap.size(), m.overrideCount);
         log_progress("Building form maps", (int)(mi + 1), (int)slot.modules.size());
-
-        subBase += 0x000400u;
     }
 
+    logf("Form maps complete: %zu FormIDs mapped across %zu dummy plugins.", total, nextLocal.size());
     return true;
 }
 
-// Inject records
+// ============================================================================
+// Inject records (stub)
+// ============================================================================
+
 bool inject_records(
     const SlotDescriptor& slot,
     const std::vector<CSVSlot>& csvSlots)
 {
+    (void)csvSlots; // routing was resolved in prepare_modules()
+
     log_progress("Injecting modules", 0, (int)slot.modules.size());
 
     for (std::size_t mi = 0; mi < slot.modules.size(); ++mi)
     {
         const ModuleDescriptor& m = slot.modules[mi];
 
-        if (m.containsWorldspace)
-        {
-            logf("Skipping injection for '%s' (contains worldspace records).", m.name.c_str());
+        if (!m.IsMultiplexable() || m.formIdMap.empty()) {
             log_progress("Injecting modules", (int)(mi + 1), (int)slot.modules.size());
             continue;
         }
-
-        const CSVSlot* csvSlot = find_slot_for_plugin(csvSlots, m.name);
-        if (!csvSlot)
-        {
-            logf("WARNING: Plugin '%s' not found in CSV - skipping.", m.name.c_str());
-            log_progress("Injecting modules", (int)(mi + 1), (int)slot.modules.size());
-            continue;
-        }
-
-        std::vector<RawRecord> recs = scan_plugin_records(m.name, const_cast<ModuleDescriptor&>(m));
-        if (recs.empty())
-        {
-            logf("No records to inject for %s", m.name.c_str());
-            log_progress("Injecting modules", (int)(mi + 1), (int)slot.modules.size());
-            continue;
-        }
-
-        logf("Injecting %zu records for %s (stub)", recs.size(), m.name.c_str());
-        log_progress("Injecting " + m.name, 0, (int)recs.size());
 
         std::size_t injected = 0;
-
-        for (std::size_t i = 0; i < recs.size(); ++i)
+        for (const RawRecord& r : m.records)
         {
-            const RawRecord& r = recs[i];
+            if (!r.isOwned)
+                continue;
 
-            const std::uint32_t localKey = m.isESL ?
-                (r.localFormID & 0x00000FFFu) :
-                (r.localFormID & 0x00FFFFFFu);
+            auto it = m.formIdMap.find(LocalKey(m, r));
+            if (it == m.formIdMap.end())
+                continue;
 
-            const std::uint32_t targetFormID =
-                compose_formid(csvSlot->virtualID, localKey);
-
-            if (inject_single_record_stub(
-                targetFormID,
-                r.type,
-                r.payload,
-                m.formIdMap,
-                m.name,
-                m.isESL,
-                m.eslSlot))
-            {
+            if (inject_single_record_stub(m, r, it->second)) {
                 ++injected;
+                Diagnostics_RecordPluginInjection(m.name);
             }
-
-            log_progress("Injecting " + m.name, (int)(i + 1), (int)recs.size());
         }
 
-        logf("Stub-injected %zu forms for %s", injected, m.name.c_str());
+        logf("Stub-injected %zu forms for %s -> %s", injected, m.name.c_str(), m.dummyPlugin.c_str());
         log_progress("Injecting modules", (int)(mi + 1), (int)slot.modules.size());
     }
 
     // SkippedModules.txt
     if (g_writeSkippedModules)
     {
-        const char* outPath = "Data\\F4SE\\Plugins\\Multiplexer\\SkippedModules.txt";
+        const std::string outPath = MultiplexerFile("SkippedModules.txt").string();
         std::ofstream out(outPath, std::ios::out | std::ios::trunc);
 
         if (out.is_open())
@@ -440,9 +378,8 @@ bool inject_records(
             out << "=== Multiplexer: Skipped Modules (Worldspace Detected) ===\n\n";
 
             bool any = false;
-            for (std::size_t i = 0; i < slot.modules.size(); ++i)
+            for (const auto& m : slot.modules)
             {
-                const ModuleDescriptor& m = slot.modules[i];
                 if (m.containsWorldspace)
                 {
                     any = true;

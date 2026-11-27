@@ -1,85 +1,91 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(aSWMultiplexer LANGUAGES CXX)
+project(aSWMultiplexer LANGUAGES C CXX)
 
-# -------------------------------
-# Compiler settings
-# -------------------------------
-set(CMAKE_CXX_STANDARD 20)
+# ------------------------------------------------------------------
+# This mirrors aSWMultiplexer.vcxproj (the primary build).
+#
+# The plugin is written against the classic F4SE (Old-Gen 1.10.163)
+# headers, NOT CommonLibF4. The previous CMakeLists listed sources that do
+# not exist (dllmain.cpp), the conflicting main.cpp, and linked a set of
+# CommonLibF4/vcpkg packages the code never uses.
+#
+# Expected layout (same as the .vcxproj):
+#   extern/F4SE/f4se/...          F4SE source tree (f4se + f4se_common)
+#   extern/zlib/*.c|*.h            zlib sources
+# ------------------------------------------------------------------
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "aSWMultiplexer must be built for x64.")
+endif()
+
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# -------------------------------
-# External dependencies
-# -------------------------------
+set(EXTERN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/extern)
 
-# F4SE headers (adjusted to match your actual PluginAPI.h location)
-include_directories(${CMAKE_SOURCE_DIR}/extern/f4se/src/f4se)
+set(ZLIB_SOURCES
+    ${EXTERN_DIR}/zlib/adler32.c
+    ${EXTERN_DIR}/zlib/compress.c
+    ${EXTERN_DIR}/zlib/crc32.c
+    ${EXTERN_DIR}/zlib/deflate.c
+    ${EXTERN_DIR}/zlib/inffast.c
+    ${EXTERN_DIR}/zlib/inflate.c
+    ${EXTERN_DIR}/zlib/inftrees.c
+    ${EXTERN_DIR}/zlib/trees.c
+    ${EXTERN_DIR}/zlib/uncompr.c
+    ${EXTERN_DIR}/zlib/zutil.c
+)
 
-# CommonLibF4 headers
-include_directories(${CMAKE_SOURCE_DIR}/extern/commonlibf4/include)
-
-# Add CommonLibF4 as a subproject
-add_subdirectory(${CMAKE_SOURCE_DIR}/extern/commonlibf4 commonlibf4_build)
-
-# Add mmio as a subproject
-add_subdirectory(${CMAKE_SOURCE_DIR}/extern/mmio mmio_build)
-
-# -------------------------------
-# Plugin target
-# -------------------------------
+set(F4SE_SOURCES
+    ${EXTERN_DIR}/F4SE/f4se_common/Relocation.cpp
+    ${EXTERN_DIR}/F4SE/f4se_common/SafeWrite.cpp
+)
 
 add_library(aSWMultiplexer SHARED
-    dllmain.cpp
-    injector.cpp
-    log.cpp
-    main.cpp
-    mapping.cpp
-    pch.cpp        # stub source for PCH
     Plugin.cpp
+    config.cpp
+    csv.cpp
+    csv_loader.cpp
+    detour.cpp
+    diagnostics.cpp
+    identity.cpp
+    injector.cpp
+    loadorder.cpp
+    log.cpp
+    mapping.cpp
+    runtime_hooks.cpp
     scanner.cpp
     utils.cpp
+    visibility.cpp
+    ${F4SE_SOURCES}
+    ${ZLIB_SOURCES}
 )
 
-# -------------------------------
-# Precompiled headers
-# -------------------------------
-target_precompile_headers(aSWMultiplexer PRIVATE pch.h)
-
-# -------------------------------
-# Dependencies via vcpkg
-# -------------------------------
-find_package(fmt REQUIRED)
-find_package(spdlog REQUIRED)
-find_package(Boost REQUIRED)
-find_package(robin_hood REQUIRED)
-find_package(frozen REQUIRED)
-find_package(nowide REQUIRED)
-find_package(xbyak REQUIRED)
-find_package(Catch2 REQUIRED)
-
-# -------------------------------
-# Linking
-# -------------------------------
-# Header-only libraries (args, srell) are handled via include paths only
-include_directories(${CMAKE_SOURCE_DIR}/../vcpkg/installed/x64-windows/include)
-
-target_link_libraries(aSWMultiplexer
-    commonlibf4
-    fmt::fmt
-    spdlog::spdlog
-    mmio
-    Boost::boost
-    robin_hood::robin_hood
-    frozen::frozen
-    nowide::nowide
-    xbyak::xbyak
-    Catch2::Catch2
+target_include_directories(aSWMultiplexer PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${EXTERN_DIR}/F4SE
+    ${EXTERN_DIR}/zlib
 )
 
-# -------------------------------
-# Output
-# -------------------------------
+target_compile_definitions(aSWMultiplexer PRIVATE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    _CRT_SECURE_NO_WARNINGS
+    BOOST_ALL_NO_LIB
+)
+
+if(MSVC)
+    target_compile_options(aSWMultiplexer PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus /utf-8 /EHsc /W3>
+    )
+endif()
+
+# PCH for C++ sources only (zlib / F4SE sources compile without it).
+target_precompile_headers(aSWMultiplexer PRIVATE $<$<COMPILE_LANGUAGE:CXX>:pch.h>)
+set_source_files_properties(${ZLIB_SOURCES} ${F4SE_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+
 set_target_properties(aSWMultiplexer PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin/F4SE/Plugins
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/bin/F4SE/Plugins
 )

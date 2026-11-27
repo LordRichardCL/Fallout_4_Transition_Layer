@@ -25,6 +25,9 @@
 #include <iostream>
 #include <fstream>
 #include <unordered_map>
+#include <filesystem>
+#include <mutex>
+#include <atomic>
 
 using namespace std::literals;
 
@@ -40,9 +43,6 @@ using namespace std::literals;
 // ======================================================
 #include "F4SE_Types.h"
 
-
-// F4SE Required Types
-#include "F4SE_Types.h"
 
 // If the F4SE source tree does not provide _MESSAGE,
 // provide a no-op version so F4SE headers compile.
@@ -65,7 +65,7 @@ using namespace std::literals;
 // ======================================================
 // External Libraries
 // ======================================================
-#include <fmt/core.h>
-#include <boost/filesystem.hpp>
+// fmt and boost were included here but never used; they slowed every
+// compile and forced extra include paths. Logging is printf-style (logf).
 
 #endif // PCH_H

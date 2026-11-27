@@ -1,5 +1,5 @@
 ⭐ aSWMultiplexer – Automated Slot & Weapon Multiplexer (F4SE Plugin)
-Version: 1.1.0
+Version: 1.2.0
 Author: Romewolf
 Requirements: Fallout 4 (Old‑Gen) + F4SE
 
@@ -113,10 +113,11 @@ Fallout 4/
    └─ F4SE/
       └─ Plugins/
          ├─ aSWMultiplexer.dll
-         ├─ multiplexer.ini
-         └─ extern/
-             └─ Whitelist/
-                 └─ protected_plugins.json
+         └─ Multiplexer/
+             ├─ multiplexer.ini
+             ├─ loadorder_mapped_filtered_clean.csv   (from csvbuilder.exe)
+             ├─ slot.cfg                              (from csvbuilder.exe)
+             └─ protected_plugins.json                (optional)
 └─ Tools/
    └─ Dummy Plugins/
        ├─ Dummy_Weapons_01.esp
@@ -151,6 +152,15 @@ bWriteSkippedModules=1
 sCSVPath=
 bEnableExperimentalFeatures=0
 
+[Hooks]
+uLookupFormByIDRVA=          ; required for runtime rewrite, see multiplexer.ini
+bEnableAliasHooks=0
+uLookupModByNameRVA=
+uGetLoadedModIndexRVA=
+
+The plugin only runs on Fallout 4 1.10.163 (Old-Gen) and refuses to load
+on any other runtime, because hook addresses are version specific.
+
 
 
 🧪 CSV Builder Tool (csvbuilder.exe)
@@ -165,14 +175,17 @@ Data\F4SE\Plugins\Multiplexer\output\
 
 📄 Logging
 All logs are written to:
-Documents\My Games\Fallout4\F4SE\Multiplexer.log
+Data\F4SE\Plugins\Multiplexer\Multiplexer.log
+
+Additional reports in the same folder:
+diagnostics.txt, SkippedModules.txt
 
 
 
 🗑 Uninstallation
 Delete:
-Data\F4SE\Plugins\Multiplexer\aSWMultiplexer.dll
-Data\F4SE\Plugins\Multiplexer\multiplexer.ini
+Data\F4SE\Plugins\aSWMultiplexer.dll
+Data\F4SE\Plugins\Multiplexer\   (whole folder)
 Tools\csvbuilder.exe
 
 
@@ -186,7 +199,10 @@ This plugin does not modify saves or game data.
 
 ⚠ Known Issues
 • Some plugins may contain malformed or unusual subrecords
-• ESL FE‑slot detection uses a deterministic pseudo‑slot
+• Runtime indices / FE slots are resolved from plugins.txt + Fallout4.ccc at
+  startup (the engine's own load order is not built yet when F4SE plugins load)
+• Record injection into the dummy plugins is still a logging stub; until it is
+  implemented, lookups fall back to the original FormID
 • Worldspace‑containing plugins are skipped by design
 
 🧭 Future Plans

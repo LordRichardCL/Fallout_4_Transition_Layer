@@ -3,6 +3,7 @@
 #include "log.hpp"
 #include "diagnostics.h"
 #include "records.hpp"
+#include "utils.hpp"
 
 
 #include <filesystem>
@@ -25,7 +26,7 @@
 
 static std::filesystem::path config_dir()
 {
-    return std::filesystem::path("Data") / "F4SE" / "Plugins" / "Multiplexer";
+    return MultiplexerDir();
 }
 
 // Trim whitespace from a string and return a new copy.
@@ -100,6 +101,13 @@ bool load_slot_config(SlotDescriptor& outSlot)
 
     std::string line;
 
+    // slot.cfg written by csvbuilder.exe contains top-level keys followed by
+    // [Slots], [Aliases] and [Modules] sections. Only the top-level keys (or
+    // an explicit [General]/[Slot] section) belong to this parser; the alias
+    // loader in Plugin.cpp handles [Aliases]. Previously every line of those
+    // sections was reported as "Unknown key"/"Malformed line".
+    bool inForeignSection = false;
+
     // ========================================================================
     // Begin parsing loop
     // ========================================================================
@@ -119,20 +127,24 @@ bool load_slot_config(SlotDescriptor& outSlot)
         line = trim_copy(line);
 
         // Skip empty or comment lines
-        if (line.empty() || line[0] == '#')
+        if (line.empty() || line[0] == '#' || line[0] == ';')
             continue;
 
-        // Parsing continues in Chunk 3...
-   // --------------------------------------------------------------------
+        // Section header
+        if (line[0] == '[') {
+            inForeignSection = !(iequals(line, "[General]") || iequals(line, "[Slot]"));
+            continue;
+        }
+
+        if (inForeignSection)
+            continue;
+
+        // --------------------------------------------------------------------
         // Parse "key = value"
         // --------------------------------------------------------------------
         std::string key, value;
         if (!parse_config_line(line, key, value)) {
             Diagnostics_RecordSlotConfigIssue("Malformed line in slot.cfg: " + line);
-            Diagnostics_RecordEvent(
-                DiagnosticsEventType::SlotConfigIssue,
-                "Malformed line in slot.cfg: " + line
-            );
             continue;
         }
 
@@ -163,23 +175,21 @@ bool load_slot_config(SlotDescriptor& outSlot)
             // Non-numeric or failed parse
             if (!parseOK) {
                 Diagnostics_RecordSlotConfigIssue("Invalid fileIndex value: " + value);
-                Diagnostics_RecordEvent(
-                    DiagnosticsEventType::SlotConfigIssue,
-                    "Invalid fileIndex value: " + value
-                );
                 continue;
             }
 
             // Out-of-range
-            if (idx > 0xFF) {
+            // 0xFE is the light-plugin (ESL) range and 0xFF is reserved for
+            // runtime-created forms; neither can host a full dummy plugin.
+            if (idx > 0xFD) {
                 Diagnostics_RecordSlotConfigIssue(
-                    "fileIndex out of range (" + value + "), clamped to 0xFE"
+                    "fileIndex out of range (" + value + "), clamped to 0xFD"
                 );
                 Diagnostics_RecordEvent(
                     DiagnosticsEventType::Warning,
                     "fileIndex out of range: " + value
                 );
-                idx = 0xFE;
+                idx = 0xFD;
             }
 
             fileIndex = static_cast<std::uint8_t>(idx);
@@ -199,10 +209,6 @@ bool load_slot_config(SlotDescriptor& outSlot)
         // Unknown key
         // --------------------------------------------------------------------
         Diagnostics_RecordSlotConfigIssue("Unknown key in slot.cfg: " + key);
-        Diagnostics_RecordEvent(
-            DiagnosticsEventType::SlotConfigIssue,
-            "Unknown key in slot.cfg: " + key
-        );
     } // end while getline
      // ========================================================================
     // Missing-key diagnostics
@@ -237,16 +243,11 @@ bool load_slot_config(SlotDescriptor& outSlot)
 
         for (const auto& name : moduleNames) {
 
-            // --- Duplicate detection ---
-            if (seenModules.count(name)) {
+            // --- Duplicate detection (plugin names are case-insensitive) ---
+            if (!seenModules.insert(to_lower(name)).second) {
                 Diagnostics_RecordSlotConfigIssue("Duplicate module in slot.cfg: " + name);
-                Diagnostics_RecordEvent(
-                    DiagnosticsEventType::SlotConfigIssue,
-                    "Duplicate module in slot.cfg: " + name
-                );
                 continue; // skip duplicate
             }
-            seenModules.insert(name);
 
             // --- Validate plugin extension ---
             bool validExt =
@@ -259,15 +260,9 @@ bool load_slot_config(SlotDescriptor& outSlot)
 
             if (!validExt) {
                 Diagnostics_RecordSlotConfigIssue("Invalid plugin filename in slot.cfg: " + name);
-                Diagnostics_RecordEvent(
-                    DiagnosticsEventType::SlotConfigIssue,
-                    "Invalid plugin filename in slot.cfg: " + name
-                );
                 // Still add it so downstream logic can report more details
             }
 
-            // --- Record plugin scan event ---
-            Diagnostics_RecordPluginScan(name);
             Diagnostics_RecordEvent(
                 DiagnosticsEventType::Info,
                 "Loaded module from slot.cfg: " + name

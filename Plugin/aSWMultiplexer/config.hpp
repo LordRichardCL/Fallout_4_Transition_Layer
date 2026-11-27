@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 // ------------------------------------------------------------
@@ -21,6 +22,20 @@ extern bool g_enableRuntimeRewrite;
 
 // Write SkippedModules.txt toggle
 extern bool g_writeSkippedModules;
+
+// ------------------------------------------------------------
+// [Hooks] section
+// ------------------------------------------------------------
+// Relative virtual addresses (offset from the Fallout4.exe base) of the
+// functions to detour. 0 = do not install that hook.
+// These are game-version specific; see multiplexer.ini for details.
+extern std::uintptr_t g_lookupFormByIDRVA;
+extern std::uintptr_t g_lookupModByNameRVA;
+extern std::uintptr_t g_getLoadedModIndexRVA;
+
+// Plugin-name alias hooks (LookupModByName / GetLoadedModIndex).
+// Off by default: see multiplexer.ini.
+extern bool g_enableAliasHooks;
 
 // ------------------------------------------------------------
 // Load configuration from INI

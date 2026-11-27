@@ -5,6 +5,7 @@
 #include "config.hpp"
 #include "scanner.hpp"
 #include "mapping.hpp"
+#include "utils.hpp"
 
 #include <iostream>
 #include <fstream>
@@ -234,7 +235,7 @@ static void Cmd_VirtualOrder()
 {
     DX("=== Writing virtual_loadorder.txt ===");
 
-    std::ofstream out("Data\\F4SE\\Plugins\\Multiplexer\\virtual_loadorder.txt");
+    std::ofstream out(MultiplexerFile("virtual_loadorder.txt"));
     if (!out.is_open()) {
         DX("ERROR: Could not write virtual_loadorder.txt");
         return;
@@ -261,7 +262,7 @@ static void Cmd_Why(const std::string& plugin)
     DX("=== Why: " + plugin + " ===");
 
     bool isSystem = IsSystemDependentCall(plugin.c_str());
-    auto it = g_pluginAliasMap.find(plugin);
+    auto it = g_pluginAliasMap.find(to_lower(plugin));
 
     if (isSystem) {
         DX(plugin + " → SYSTEM");
@@ -511,8 +512,7 @@ FormIDTraceResult Diagnostics_QueryFormID(uint32_t formID)
 
 void Diagnostics_DumpToFile()
 {
-    const char* path = "Data\\F4SE\\Plugins\\Multiplexer\\diagnostics.txt";
-    std::ofstream out(path);
+    std::ofstream out(MultiplexerFile("diagnostics.txt"));
     if (!out.is_open()) {
         logf("Diagnostics_DumpToFile: Could not open diagnostics.txt for writing.");
         return;

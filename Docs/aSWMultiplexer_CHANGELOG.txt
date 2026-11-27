@@ -1,0 +1,93 @@
+aSWMultiplexer - Changelog
+==========================
+
+1.2.0 - Runtime framework review & fixes
+----------------------------------------
+
+CRASH / CORRUPTION FIXES
+- Hooking: the old SimpleTrampoline wrote a CALL (E8) instead of a JMP at the
+  function entry, copied exactly 5 bytes regardless of instruction boundaries,
+  used rel32 jumps to a VirtualAlloc'd buffer / DLL that may be >2 GB away,
+  and did not validate the target. Replaced by a detour engine (detour.cpp,
+  detour_decoder.hpp) that copies whole instructions, relocates RIP-relative
+  operands and leading JMPs (hook chaining with other mods), allocates its
+  stub within +/-2 GB, and refuses to patch anything outside Fallout4.exe code
+  or anything it cannot decode safely.
+- Hook addresses: 0x003C2F30 / 0x003C2F70 / 0x003C2F90 were not real function
+  starts. LookupModByName / GetLoadedModIndex are inline F4SE helpers, not
+  game functions. All hook addresses are now configurable in [Hooks]; nothing
+  is patched until a verified RVA is supplied.
+- Runtime version check: the plugin now refuses to load on any runtime other
+  than 1.10.163 instead of patching the wrong code.
+- Use-after-scope: the injection context kept a pointer to a SlotDescriptor
+  that lived on F4SEPlugin_Load's stack. It is now a global.
+- Rewriting base-game forms: originalFileIndex was never set (stayed 0x00 =
+  Fallout4.esm), so the hook rewrote vanilla FormIDs. Runtime indices now come
+  from the load order resolver (loadorder.cpp).
+- Broken lookups: rewritten FormIDs point into empty dummy plugins (injection
+  is still a stub), so the old hook returned null for every mapped form. The
+  hook now falls back to the original FormID when the target does not exist.
+- Thread safety: the hook wrote to an unsynchronised static set from game
+  worker threads and linearly scanned all modules per lookup. The rewrite
+  table is now built once and published via an atomic pointer (lock-free).
+- RawRecord was memset() although it contains std::string/std::vector (UB).
+
+PIPELINE FIXES (previously nothing was ever mapped)
+- Scanner ignored GRUP containers: it skipped "groupSize" bytes as if they
+  were record data, desynchronising on the first group. Groups are now walked
+  properly and WRLD/CELL groups are skipped wholesale (faster, too).
+- ESL flag was tested as 0x2; the Fallout 4 light flag is 0x200 (.esl files
+  are also light). FE slots were a hash of the file name; they now match the
+  real slot from the load order.
+- Override records (FormIDs belonging to masters) were treated as new forms
+  and remapped. Only records owned by the plugin are mapped now.
+- LVLO was parsed with the FormID at offset 0 (that is the level). Fixed to
+  the FO4 layout (level u16, pad, FormID u32, count s16, chanceNone u8).
+- XXXX (large subrecord) and EDID are handled; compressed/deleted records are
+  counted/skipped correctly.
+- CSV loader split on every comma, so the "Category" column was read as the
+  mod list and no plugin ever matched. It is now quote-aware and maps columns
+  by header name.
+- Form map collisions: modules were packed 0x400 apart although full plugins
+  use 24-bit local IDs, and injection composed (Virtual_ID << 24) with
+  Virtual_ID = 1001..4005 (overflow). Each owned record now gets the next free
+  ID (from 0x800) in the runtime index of its CSV dummy plugin.
+- slot.cfg: the [Slots]/[Aliases]/[Modules] sections written by csvbuilder
+  were reported as hundreds of "Unknown key"/"Malformed line" issues. Parsing
+  is now section-aware; ';' comments and case-insensitive duplicates handled.
+- Protected/system-dependent/inactive plugins listed in slot.cfg are now
+  excluded from multiplexing (IsPluginProtected was never called).
+- protected_plugins.json: any quoted string with a '.' (e.g. a "reason" text)
+  became a protected plugin. Only plugin filenames are taken now, matched
+  case-insensitively, from both Multiplexer\protected_plugins.json (where
+  csvbuilder reads it) and Multiplexer\extern\Whitelist\.
+- Identity DLL scan missed names spanning 4 KB chunk boundaries, re-read every
+  DLL once per plugin, could throw on a missing folder, and matched its own
+  DLL. Rewritten: one read per DLL, ASCII + UTF-16 search, own DLL skipped.
+
+CONFIG / UX
+- bShowConsole never worked: the console was created before the INI was read.
+- All paths are resolved from the Fallout4.exe folder instead of the current
+  directory (INI reads use an absolute path).
+- Console close button disabled (closing it kills the game process).
+- Shipped Multiplexer.ini no longer enables debug/ESL-debug/console logging.
+- Plugin returns true after non-fatal errors instead of failing after code
+  may already have been patched.
+- Log buffer raised to 2 KB; Multiplexer folder created on demand.
+- Dummy_Armour_05.esp renamed to Dummy_Armor_05.esp (the name csvbuilder
+  routes to).
+
+BUILD
+- Removed main.cpp (second F4SEPlugin_Query/Load with an incompatible API,
+  fmt-style format strings passed to the printf-style logf), test.cpp and
+  commonlibprob.cpp (stray main() functions).
+- CMakeLists.txt now mirrors the .vcxproj (it referenced a missing
+  dllmain.cpp and CommonLibF4 packages the code never uses).
+- Unused fmt/boost includes removed from pch.h.
+- New files: detour.cpp/.hpp, detour_decoder.hpp, loadorder.cpp/.hpp.
+
+STILL TO DO
+- Real record injection into the dummy plugins (inject_records is a stub).
+- Verify and set [Hooks] uLookupFormByIDRVA for 1.10.163.
+- FormID assignment is deterministic for a given slot.cfg + load order, but
+  changes if either changes; treat saves accordingly once injection exists.

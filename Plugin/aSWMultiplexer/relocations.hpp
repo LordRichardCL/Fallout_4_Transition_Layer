@@ -1,49 +1,53 @@
 #pragma once
 
-#include "pch.h"
+#include <cstdint>
+
 #include "F4SE_Types.h"
-#include <f4se_common/Relocation.h>
-#include <f4se/GameData.h>
 
 // ============================================================================
 // Function pointer types
 // ============================================================================
 
-using LookupModByName_t =
-void* (*)(const char* name);
-
-using GetLoadedModIndex_t =
-UInt8(*)(const char* name);
-
-// NEW: FormID lookup function type.
-// Adjust the name/signature if your target differs.
 class TESForm;
-using LookupFormByID_t =
-TESForm * (*)(std::uint32_t formID);
+
+// TESForm* LookupFormByID(UInt32 formID)  -- matches F4SE's _LookupFormByID.
+using LookupFormByID_t = TESForm* (*)(std::uint32_t formID);
+
+// NOTE on the two alias hooks:
+// In F4SE, DataHandler::LookupModByName / GetLoadedModIndex are *inline C++
+// member functions* compiled into each F4SE plugin that uses them; they are
+// not functions inside Fallout4.exe. There is therefore no game address to
+// hook for them, and the signatures below (free functions, no 'this') do not
+// match a member function either. The previous hard-coded addresses
+// (0x003C2F30 / 0x003C2F70) patched arbitrary game code.
+// They are kept only for a user who has located a real engine function with
+// this exact signature; they are disabled unless bEnableAliasHooks=1 and an
+// address is supplied in multiplexer.ini.
+using LookupModByName_t = void* (*)(const char* name);
+using GetLoadedModIndex_t = UInt8 (*)(const char* name);
 
 // ============================================================================
-// Relocation namespace (Old‑Gen FO4 1.10.163)
+// Addresses (Fallout4.exe 1.10.163, Old-Gen)
 // ============================================================================
 //
-// These offsets are stable and correct for the last Old‑Gen runtime.
-// They come directly from the F4SE 0.6.23 source tree.
+// Every value here is an RVA (offset from the Fallout4.exe image base).
+//
+// kLookupFormByID_RVA must be the offset F4SE itself uses for LookupFormByID.
+// Copy it from your F4SE source tree:
+//
+//     extern\F4SE\f4se\GameForms.cpp
+//         RelocAddr <_LookupFormByID> LookupFormByID(0x????????);
+//
+// The previous value (0x003C2F90) was a placeholder that sat 0x20 bytes after
+// another placeholder and does not point at the function start. Patching the
+// middle of a function corrupts it, so the default is now 0 (hook disabled)
+// until a verified value is set here or in multiplexer.ini
+// ([Hooks] uLookupFormByIDRVA=0x...). The detour engine additionally refuses
+// to patch code it cannot safely relocate.
 //
 // ============================================================================
 
 namespace Reloc
 {
-    // LookupModByName @ 0x003C2F30
-    inline RelocAddr<LookupModByName_t> LookupModByName(0x003C2F30);
-
-    // GetLoadedModIndex @ 0x003C2F70
-    inline RelocAddr<GetLoadedModIndex_t> GetLoadedModIndex(0x003C2F70);
-
-    // NEW: LookupFormByID (offset placeholder!)
-    //
-    // IMPORTANT:
-    // - Replace 0x00000000 with the REAL offset for your chosen
-    //   FormID lookup function (from 1.10.163).
-    // - Until you do, the hook installer will see 0 and skip installing.
-    inline RelocAddr<LookupFormByID_t> LookupFormByID(0x003C2F90);
-
+    constexpr std::uintptr_t kLookupFormByID_RVA = 0x00000000;
 }

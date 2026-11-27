@@ -195,11 +195,14 @@
     <ClInclude Include="config.hpp" />
     <ClInclude Include="csv.hpp" />
     <ClInclude Include="csv_loader.hpp" />
+    <ClInclude Include="detour.hpp" />
+    <ClInclude Include="detour_decoder.hpp" />
     <ClInclude Include="diagnostics.h" />
     <ClInclude Include="F4SE_Types.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="identity.h" />
     <ClInclude Include="injector.hpp" />
+    <ClInclude Include="loadorder.hpp" />
     <ClInclude Include="log.hpp" />
     <ClInclude Include="mapping.hpp" />
     <ClInclude Include="pch.h" />
@@ -214,6 +217,7 @@
     <ClCompile Include="config.cpp" />
     <ClCompile Include="csv.cpp" />
     <ClCompile Include="csv_loader.cpp" />
+    <ClCompile Include="detour.cpp" />
     <ClCompile Include="diagnostics.cpp" />
     <ClCompile Include="extern\F4SE\f4se_common\Relocation.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">NotUsing</PrecompiledHeader>
@@ -229,6 +233,7 @@
     </ClCompile>
     <ClCompile Include="identity.cpp" />
     <ClCompile Include="injector.cpp" />
+    <ClCompile Include="loadorder.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="mapping.cpp" />
     <ClCompile Include="Plugin.cpp" />

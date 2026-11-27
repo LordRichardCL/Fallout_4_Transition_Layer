@@ -32,36 +32,31 @@ VisibilitySnapshot BuildVisibilitySnapshot(
         //
         // Metadata info
         //
-        summary.metadataScanned = true;        // In your pipeline, metadata scan always runs
-        summary.metadataScanSuccess = true;    // scanner.cpp logs failures
+        summary.metadataScanned = mod.headerScanned;
+        summary.metadataScanSuccess = mod.headerScanned;
 
         summary.isESL = mod.isESL;
-        summary.pseudoEslSlot = mod.eslSlot;
+        summary.pseudoEslSlot = mod.eslSlot;   // real FE slot from the load order
         summary.ba2Paths = mod.ba2Paths;
 
-        if (mod.name.empty()) {
+        if (mod.name.empty() || !mod.headerScanned) {
             summary.metadataScanSuccess = false;
             summary.hadErrors = true;
         }
 
         //
-        // Record scan info (updated)
-        // Old world: module.records was pre-filled.
-        // New world: we query scan_plugin_records(mod.name) on demand.
+        // Record scan info: use the records cached during build_form_maps()
+        // instead of re-parsing every plugin a third time.
         //
-        std::vector<RawRecord> recs = scan_plugin_records(mod.name);
+        summary.recordsScanned = mod.recordsScanned;
+        summary.recordCount = mod.records.size();
+        summary.compressedCount = mod.compressedCount;
+        summary.uncompressedCount = mod.records.size() - mod.compressedCount;
 
-        summary.recordsScanned = true;
-        summary.recordCount = recs.size();
-
-        // We no longer track per-record compression state in RawRecord.
-        // For now, treat them all as "uncompressed" in the summary.
-        summary.uncompressedCount = recs.size();
-        summary.compressedCount = 0;
-
-        // Error/warning heuristic:
-        // If the module has a name but produced zero records, flag a warning.
-        if (!mod.name.empty() && summary.recordCount == 0) {
+        if (mod.recordsScanned && summary.recordCount == 0) {
+            summary.hadWarnings = true;
+        }
+        if (!mod.isActive || mod.containsWorldspace) {
             summary.hadWarnings = true;
         }
 
@@ -102,7 +97,8 @@ void DumpVisibilitySnapshotToLog(const VisibilitySnapshot& snapshot)
         logf("  Metadata scanned: %s", m.metadataScanned ? "yes" : "no");
         logf("  Metadata success: %s", m.metadataScanSuccess ? "yes" : "no");
         logf("  ESL flag: %s", m.isESL ? "true" : "false");
-        logf("  Pseudo FE slot: 0x%03X", m.pseudoEslSlot);
+        if (m.isESL)
+            logf("  FE slot: 0x%03X", m.pseudoEslSlot);
 
         if (!m.ba2Paths.empty()) {
             logf("  BA2 archives:");
