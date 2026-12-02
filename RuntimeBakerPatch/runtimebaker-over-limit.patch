@@ -1,28 +1,34 @@
-From 2e0b58914c6a1771e5c85c490aead821e0c17545 Mon Sep 17 00:00:00 2001
+From 81d3c8b5667e63d9981ae9e6ab7bc14ab71ac1c8 Mon Sep 17 00:00:00 2001
 From: Over-limit patch <noreply@example.invalid>
 Date: Wed, 2 Dec 2026 09:50:54 +0000
-Subject: [PATCH] Bake load orders over 254 full / 4096 light plugins, with
- virtual ids and a form map
+Subject: [PATCH] Bake load orders over the plugin limit with virtual ids, and
+ export bakes for remapping
 
 ---
  runtime/src/pipeline/Pipeline.cpp |   5 +-
- runtime/tools/OfflineBake.cpp     |  31 ++++++-
- runtime/tools/OfflineMenu.cpp     |   6 ++
+ runtime/tools/OfflineBake.cpp     |  31 ++++-
+ runtime/tools/OfflineMenu.cpp     |   6 +
  runtime/tools/OfflineSetup.h      |   1 +
+ scan/CMakeLists.txt               |   2 +-
  scan/src/Classify.cpp             |   2 +-
- scan/src/LoadOrder.cpp            | 144 +++++++++++++++++++++++++++---
- scan/src/LoadOrder.h              |  72 ++++++++++++++-
- scan/src/PluginReader.cpp         |  22 +++++
+ scan/src/Export.cpp               | 184 ++++++++++++++++++++++++++++++
+ scan/src/Export.h                 |  40 +++++++
+ scan/src/LoadOrder.cpp            | 144 ++++++++++++++++++++---
+ scan/src/LoadOrder.h              |  72 +++++++++++-
+ scan/src/PluginReader.cpp         |  22 ++++
  scan/src/PluginReader.h           |   4 +
  scan/src/ReportJson.cpp           |   2 +-
- scan/src/Scan.cpp                 |  57 ++++++++++--
+ scan/src/Scan.cpp                 |  57 ++++++++-
  scan/src/Scan.h                   |   1 +
  scan/src/ScanCache.cpp            |   3 +-
  scan/src/ScanCache.h              |   2 +-
+ scan/src/ScanMain.cpp             |  32 +++++-
  scan/src/World.cpp                |   8 +-
  scan/src/World.h                  |   2 +
- scan/tests/ScanSelfTest.cpp       |  36 +++++++-
- 17 files changed, 362 insertions(+), 36 deletions(-)
+ scan/tests/ScanSelfTest.cpp       |  36 +++++-
+ 21 files changed, 617 insertions(+), 39 deletions(-)
+ create mode 100644 scan/src/Export.cpp
+ create mode 100644 scan/src/Export.h
 
 diff --git a/runtime/src/pipeline/Pipeline.cpp b/runtime/src/pipeline/Pipeline.cpp
 index 8966df5..ed70a0a 100644
@@ -147,6 +153,19 @@ index 93b017f..b5d69ec 100644
      std::filesystem::path data, ini, menuFile;
      pipeline::GameSetup game;
      Settings settings;
+diff --git a/scan/CMakeLists.txt b/scan/CMakeLists.txt
+index f793f5c..89295f0 100644
+--- a/scan/CMakeLists.txt
++++ b/scan/CMakeLists.txt
+@@ -50,7 +50,7 @@ add_library(fobj_scan_nif STATIC src/NifBounds.cpp)
+ target_compile_options(fobj_scan_nif PRIVATE ${FOBJ_SCAN_FLAGS})
+ target_link_libraries(fobj_scan_nif PUBLIC fobj_scan_core fobj_baker_core)
+ 
+-add_executable(fobj_scan src/ScanMain.cpp src/ModelCheck.cpp)
++add_executable(fobj_scan src/ScanMain.cpp src/ModelCheck.cpp src/Export.cpp)
+ target_compile_options(fobj_scan PRIVATE ${FOBJ_SCAN_FLAGS})
+ target_link_options(fobj_scan PRIVATE /DEBUG)
+ target_link_libraries(fobj_scan PRIVATE fobj_scan_nif fobj_scan_corebits psapi)
 diff --git a/scan/src/Classify.cpp b/scan/src/Classify.cpp
 index 74e17d0..f863506 100644
 --- a/scan/src/Classify.cpp
@@ -160,6 +179,242 @@ index 74e17d0..f863506 100644
              const auto& refs = Set(copies, static_cast<std::size_t>(s.c5)).refs;
              if (!std::binary_search(refs.begin(), refs.end(), v.fid)) continue;
              if (opt_.guardian && cdx) {
+diff --git a/scan/src/Export.cpp b/scan/src/Export.cpp
+new file mode 100644
+index 0000000..030fa7a
+--- /dev/null
++++ b/scan/src/Export.cpp
+@@ -0,0 +1,184 @@
++// Over-limit patch: the export of a bake for remapping (see Export.h).
++// Copyright (c) 2026 Asciimov. SPDX-License-Identifier: MIT
++#include "Export.h"
++
++#include "Baker.h"
++#include "Json.h"
++#include "core/Cache.h"
++#include "core/Paths.h"
++
++#include <algorithm>
++#include <cstring>
++#include <format>
++#include <system_error>
++
++namespace fobj::scan {
++namespace fs = std::filesystem;
++namespace {
++
++struct FormKeyText {
++    std::string plugin;
++    u32 object = 0;
++    bool ok = false;
++};
++
++// The load-order independent identity of an engine id of this world: its plugin and its object id there.
++FormKeyText KeyOf(const World& w, u32 id) {
++    const int f = w.FileOfForm(id);
++    if (!id || f < 0 || static_cast<std::size_t>(f) >= w.files.size()) return {};
++    return {w.files[static_cast<std::size_t>(f)].name, w.LocalOfForm(id), true};
++}
++
++// fobj_bake names the root node "<cell & 0xFFFFFF>_<key>_OC" (WriteOcNif): a string of the header's table, after its u32 length.
++// Renamed in place, same length, so nothing else in the file moves.
++bool RenameRoot(std::string& bytes, const std::string& from, const std::string& to) {
++    if (from.size() != to.size() || from == to) return from == to;
++    const u32 length = static_cast<u32>(from.size());
++    for (std::size_t at = bytes.find(from, 4); at != std::string::npos; at = bytes.find(from, at + 1)) {
++        u32 stored = 0;
++        std::memcpy(&stored, bytes.data() + at - 4, 4);
++        if (stored != length) continue;
++        std::memcpy(bytes.data() + at, to.data(), to.size());
++        return true;
++    }
++    return false;
++}
++
++std::string FormMapNames(const World& w) {
++    std::vector<std::string> names;
++    names.reserve(w.files.size());
++    for (const auto& f : w.files) names.push_back(f.name);
++    return w.forms.FormMapTable(names);
++}
++
++}  // namespace
++
++ExportOutcome ExportPrecombines(const World& w, const ExportRequest& r) noexcept {
++    ExportOutcome o;
++    try {
++        std::error_code e;
++        std::vector<fs::path> plans;
++        for (const auto& entry : fs::directory_iterator(r.plans, e)) {
++            const fs::path& p = entry.path();
++            if (entry.is_regular_file(e) && Lower(Utf8(p.extension())) == ".json" && Lower(Utf8(p.filename())) != "plan-index.json") plans.push_back(p);
++        }
++        if (e) {
++            o.error = std::format("cannot list the plans in {}: {}", Utf8(r.plans), e.message());
++            return o;
++        }
++        if (plans.empty()) {
++            o.error = std::format("no plans in {} (run fobj_scan --plans first)", Utf8(r.plans));
++            return o;
++        }
++        std::sort(plans.begin(), plans.end());
++        fs::create_directories(r.out, e);
++        const fs::path meshesRoot = r.out / L"Data" / L"meshes" / L"precombined";
++
++        std::string rows =
++            "# RuntimeBaker export: precombined references (the cells' XCRI), load-order independent\n"
++            "#cell_plugin\tcell_object_id\tkey\tref_plugin\tref_object_id\tkeep3d\tmesh\n";
++        std::string cells =
++            "# RuntimeBaker export: baked cells\n"
++            "#cell_plugin\tcell_object_id\tbake_id\tvirtual\tkeys\tmeshes\n";
++
++        for (const fs::path& planPath : plans) {
++            const auto text = ReadWholeFile(planPath, 1024u << 20);
++            if (!text) {
++                o.error = std::format("cannot read {}", Utf8(planPath));
++                return o;
++            }
++            bake::Plan plan;
++            try {
++                plan = bake::LoadPlan(bake::Json::Parse(*text));
++            } catch (const std::exception& error) {
++                o.error = std::format("{}: {}", Utf8(planPath), error.what());
++                return o;
++            }
++            for (const bake::PlanCell& c : plan.cells) {
++                ++o.cells;
++                const FormKeyText cell = KeyOf(w, c.cell);
++                if (!cell.ok) {
++                    ++o.unresolved;
++                    o.notes.push_back(std::format("cell {:08X} of {} belongs to no plugin of this load order: skipped", c.cell, Utf8(planPath.filename())));
++                    continue;
++                }
++                const int cellFile = w.FileOfForm(c.cell);
++                // The plan's folder is the cell's own plugin, lower case ("" for Fallout4.esm): another one means other plans.
++                const std::string expected = cellFile > 0 ? w.files[static_cast<std::size_t>(cellFile)].lower : std::string();
++                if (Lower(c.dir) != expected) {
++                    o.error = std::format("{}: cell {:08X} was planned in {}, but is {} in this load order: export with the load order the plans "
++                                          "were made for",
++                                          Utf8(planPath.filename()), c.cell, c.dir.empty() ? "Fallout4.esm" : c.dir, cell.plugin);
++                    return o;
++                }
++                const bool isVirtual = (c.cell >> 24) == 0xFF;
++                if (isVirtual) ++o.virtualCells;
++                // Fallout4.esm's precombined meshes sit in meshes\precombined\ itself, every other plugin's in a folder of its name.
++                const std::string folder = cellFile == 0 ? std::string() : cell.plugin;
++                std::size_t cellMeshes = 0;
++                for (const bake::PlanKey& k : c.keys) {
++                    ++o.keys;
++                    std::string meshPath;
++                    if (!r.baked.empty()) {
++                        const std::string bakedName = std::format("{:08x}_{:08x}_oc.nif", c.cell & 0xFFFFFFu, k.key);
++                        const fs::path source = (c.dir.empty() ? r.baked : r.baked / Wide(c.dir)) / Wide(bakedName);
++                        if (auto bytes = ReadWholeFile(source, 512u << 20)) {
++                            const std::string exportName = std::format("{:08x}_{:08x}_oc.nif", cell.object, k.key);
++                            if (!RenameRoot(*bytes, std::format("{:08X}_{:08X}_OC", c.cell & 0xFFFFFFu, k.key), std::format("{:08X}_{:08X}_OC", cell.object, k.key))) {
++                                o.notes.push_back(std::format("{}: root node name not found, kept as baked", Utf8(source)));
++                            }
++                            const fs::path dir = folder.empty() ? meshesRoot : meshesRoot / Wide(folder);
++                            fs::create_directories(dir, e);
++                            if (const std::error_code w2 = AtomicWriteFile(dir / Wide(exportName), std::string_view(*bytes))) {
++                                o.error = std::format("cannot write {}: {}", Utf8(dir / Wide(exportName)), w2.message());
++                                return o;
++                            }
++                            meshPath = "meshes/precombined/" + (folder.empty() ? std::string() : folder + "/") + exportName;
++                            ++o.meshes;
++                            ++cellMeshes;
++                        } else {
++                            ++o.meshesMissing;
++                        }
++                    }
++                    for (const bake::PlanRef& ref : k.refs) {
++                        ++o.refs;
++                        const FormKeyText rk = KeyOf(w, ref.ref);
++                        if (!rk.ok) ++o.unresolved;
++                        rows += std::format("{}\t{:06X}\t{:08X}\t{}\t{}\t{}\t{}\n", cell.plugin, cell.object, k.key, rk.ok ? rk.plugin : std::string("?"),
++                                            rk.ok ? std::format("{:06X}", rk.object) : std::format("{:08X}", ref.ref), ref.keep3d ? 1 : 0, meshPath);
++                    }
++                }
++                cells += std::format("{}\t{:06X}\t{:08X}\t{}\t{}\t{}\n", cell.plugin, cell.object, c.cell, isVirtual ? 1 : 0, c.keys.size(), cellMeshes);
++            }
++        }
++
++        const std::string readme =
++            "RuntimeBaker export (over-limit patch)\n"
++            "\n"
++            "Data\\meshes\\precombined\\  the baked precombined meshes in the Creation Kit's layout: <plugin>\\<cell object id>_<key>_oc.nif\n"
++            "                          (Fallout4.esm's cells directly in precombined\\). Names use the cell's object id in its own\n"
++            "                          plugin, so a tool that moves the cell to another plugin renames the file to the new id.\n"
++            "precombines.tsv           every (cell, key, reference) of the bake: what the cell's XCRI must hold for these meshes.\n"
++            "cells.tsv                 every baked cell, with the id it had in this bake (virtual FF ids are over-limit plugins).\n"
++            "formmap.tsv               the scan's slots and virtual ids.\n"
++            "\n"
++            "Ids are plugin + object id (6 hex digits), as Fallout 4 Multiplexer Renewed's FormKey and Multiplexer_FormMap.tsv.\n"
++            "No previs (.uvd) is exported: the public RuntimeBaker source has no previs builder.\n";
++        for (const auto& [name, body] : {std::pair<const wchar_t*, const std::string*>{L"precombines.tsv", &rows}, {L"cells.tsv", &cells}}) {
++            if (const std::error_code w2 = AtomicWriteFile(r.out / name, std::string_view(*body))) {
++                o.error = std::format("cannot write {}: {}", Utf8(r.out / name), w2.message());
++                return o;
++            }
++        }
++        AtomicWriteFile(r.out / L"formmap.tsv", std::string_view(FormMapNames(w)));
++        AtomicWriteFile(r.out / L"README.txt", std::string_view(readme));
++        o.ok = true;
++    } catch (const std::exception& error) {
++        o.error = error.what();
++    } catch (...) {
++        o.error = "unknown error";
++    }
++    return o;
++}
++
++}  // namespace fobj::scan
+diff --git a/scan/src/Export.h b/scan/src/Export.h
+new file mode 100644
+index 0000000..4f3eb0d
+--- /dev/null
++++ b/scan/src/Export.h
+@@ -0,0 +1,40 @@
++// Over-limit patch: the export of a bake in load-order independent form, for a tool that compiles the load order (Fallout 4
++// Multiplexer Renewed) to remap. Reads the plans fobj_scan wrote and the _OC.nif files fobj_bake made from them, and writes:
++//   <out>\Data\meshes\precombined\[<plugin>\]<object id>_<key>_oc.nif   the Creation Kit's layout and names, by the cell's object
++//                                                                       id in its own plugin (never a load-order or virtual id);
++//                                                                       the root node is renamed to match
++//   <out>\precombines.tsv   one row per (cell, key, reference): the cell's XCRI as plugin + object id
++//   <out>\cells.tsv         one row per cell: its plugin + object id, load-order id in this bake, keys, meshes exported
++//   <out>\formmap.tsv       the scan's form map (every slot, every virtual id)
++// The world must be the load order the plans were made for: a plan cell whose folder names another plugin fails the export.
++// Previs (.uvd) is not exported: the public source has no previs builder (umbra/).
++// Copyright (c) 2026 Asciimov. SPDX-License-Identifier: MIT
++#pragma once
++#include "World.h"
++
++#include <cstddef>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++namespace fobj::scan {
++
++struct ExportRequest {
++    std::filesystem::path plans;  // fobj_scan --plans output: <prefix>-NNNN.json
++    std::filesystem::path baked;  // fobj_bake --out folder; empty: manifests only
++    std::filesystem::path out;
++};
++
++struct ExportOutcome {
++    bool ok = false;
++    std::string error;
++    std::size_t cells = 0, keys = 0, refs = 0;
++    std::size_t meshes = 0, meshesMissing = 0;
++    std::size_t virtualCells = 0;  // cells of over-limit plugins (virtual ids in the bake)
++    std::size_t unresolved = 0;    // ids that belong to no plugin of this order (listed as ? rows)
++    std::vector<std::string> notes;
++};
++
++ExportOutcome ExportPrecombines(const World& world, const ExportRequest& request) noexcept;
++
++}  // namespace fobj::scan
 diff --git a/scan/src/LoadOrder.cpp b/scan/src/LoadOrder.cpp
 index 7382801..f38fd52 100644
 --- a/scan/src/LoadOrder.cpp
@@ -660,6 +915,92 @@ index 7b10339..f4998a6 100644
  // A rule change that leaves both layouts alone: kRuleVersion in Scan.h, which is part of the extract name and the result key.
  
  std::filesystem::path ExtractPath(const std::filesystem::path& folder, const PluginIdentity& id);
+diff --git a/scan/src/ScanMain.cpp b/scan/src/ScanMain.cpp
+index 6d860fe..0abee50 100644
+--- a/scan/src/ScanMain.cpp
++++ b/scan/src/ScanMain.cpp
+@@ -4,11 +4,16 @@
+ //             [--out <folder>] [--census-ids] [--all-stale] [--include-intact]
+ //             [--plans <folder>] [--select wiped,stale,missing,augmented] [--cells hex,hex] [--keys auto|xcri|computed]
+ //             [--max-cells N] [--data-root <Data>] [--no-loose] [--check-models <file.json>] [--swaps]
++//             [--export <folder> --from-plans <plans folder> [--baked <fobj_bake --out folder>]]
++// --export (over-limit patch) writes the bake in load-order independent form for a tool that remaps it (Export.h): the
++// precombined meshes in the Creation Kit's layout, the cells' XCRI as plugin + object id, and the form map. Run it with the
++// same load order as the --plans run, after fobj_bake.
+ // --list reads "Name|absolute path" lines (the Python census' format), in that exact order; --plugins builds the engine's
+ // order. --out writes cells.json (the census' cells_<model>.json shape) and summary.json. --swaps counts the material swaps refs
+ // and bases name that are no MSWP of the load order (a plan leaves such a ref out, or refuses its cell) and the MSWP records a
+ // later plugin edited.
+ // Copyright (c) 2026 Asciimov. SPDX-License-Identifier: MIT
++#include "Export.h"
+ #include "ModelCheck.h"
+ #include "NifBounds.h"
+ #include "PlanWriter.h"
+@@ -39,7 +44,8 @@ int Usage() {
+         "                 [--out <folder>] [--census-ids] [--all-stale] [--include-intact]\n"
+         "                 [--plans <folder>] [--select wiped,stale,missing,augmented] [--cells hex,hex]\n"
+         "                 [--keys auto|xcri|computed] [--max-cells N] [--data-root <Data>] [--no-loose]\n"
+-        "                 [--check-models <file.json>] [--swaps]\n",
++        "                 [--check-models <file.json>] [--swaps]\n"
++        "                 [--export <folder> --from-plans <plans folder> [--baked <fobj_bake --out folder>]]\n",
+         stderr);
+     return 2;
+ }
+@@ -57,6 +63,7 @@ void Memory(double& workingSet, double& privateBytes) {
+ 
+ int wmain(int argc, wchar_t** argv) {
+     std::wstring listFile, pluginsTxt, dataFolder, cccFile, cacheFolder, outFolder, plansFolder, dataRootArg, checkModels;
++    std::wstring exportFolder, fromPlans, bakedFolder;
+     std::string select, cellsArg, keysArg = "auto";
+     bool guardian = false, forceParse = false, forceClassify = false, censusIds = false, allStale = false, includeIntact = false, noLoose = false, swaps = false;
+     std::size_t maxCells = 64;
+@@ -84,9 +91,13 @@ int wmain(int argc, wchar_t** argv) {
+         else if (a == L"--include-intact") includeIntact = true;
+         else if (a == L"--no-loose") noLoose = true;
+         else if (a == L"--swaps") swaps = true;
++        else if (a == L"--export") exportFolder = next();
++        else if (a == L"--from-plans") fromPlans = next();
++        else if (a == L"--baked") bakedFolder = next();
+         else return Usage();
+     }
+     if (listFile.empty() == pluginsTxt.empty()) return Usage();
++    if (exportFolder.empty() != fromPlans.empty() || (!bakedFolder.empty() && exportFolder.empty())) return Usage();
+ 
+     ScanRequest request;
+     std::string error;
+@@ -155,7 +166,7 @@ int wmain(int argc, wchar_t** argv) {
+         if (id) policy.cells.push_back(id);
+         rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+     }
+-    if (plansFolder.empty() && checkModels.empty() && !swaps) return 0;
++    if (plansFolder.empty() && checkModels.empty() && !swaps && exportFolder.empty()) return 0;
+ 
+     // Plans and the model check need the whole world and the model files; both read through the caches.
+     ScanStats worldStats;
+@@ -185,6 +196,23 @@ int wmain(int argc, wchar_t** argv) {
+         std::printf("swaps: %llu winning refs with an XMSP, %llu of them name no MSWP of the load order (first %08X); %llu STAT/SCOL records' MODS name none; %llu MSWP records edited by a later plugin\n",
+                     static_cast<unsigned long long>(refsSwapped), static_cast<unsigned long long>(refsUnknown), firstRef, static_cast<unsigned long long>(basesUnknown),
+                     static_cast<unsigned long long>(edited));
++        if (plansFolder.empty() && checkModels.empty() && exportFolder.empty()) return 0;
++    }
++    if (!exportFolder.empty()) {
++        // Over-limit patch: the bake, load-order independent, for remapping.
++        ExportRequest exportRequest;
++        exportRequest.plans = fromPlans;
++        exportRequest.baked = bakedFolder;
++        exportRequest.out = exportFolder;
++        const ExportOutcome exported = ExportPrecombines(*world, exportRequest);
++        for (const auto& note : exported.notes) std::printf("export: %s\n", note.c_str());
++        if (!exported.ok) {
++            std::printf("error: export: %s\n", exported.error.c_str());
++            return 1;
++        }
++        std::printf("export: %zu cells (%zu of over-limit plugins), %zu keys, %zu references; %zu meshes exported, %zu not baked; %zu ids unresolved\n",
++                    exported.cells, exported.virtualCells, exported.keys, exported.refs, exported.meshes, exported.meshesMissing, exported.unresolved);
++        if (bakedFolder.empty()) std::printf("export: no --baked folder: manifests only, no meshes\n");
+         if (plansFolder.empty() && checkModels.empty()) return 0;
+     }
+     fs::path looseRoot = dataRootArg.empty() ? fs::path(dataFolder) : fs::path(dataRootArg);
 diff --git a/scan/src/World.cpp b/scan/src/World.cpp
 index 001167b..9a60333 100644
 --- a/scan/src/World.cpp
