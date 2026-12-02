@@ -1,0 +1,571 @@
+From 84eeb667093ba61f948036f7f5c7c5ebca7ae7a5 Mon Sep 17 00:00:00 2001
+From: Over-limit patch <noreply@example.invalid>
+Date: Wed, 2 Dec 2026 09:50:54 +0000
+Subject: [PATCH] Allow load orders over 254 full / 4096 light plugins, with a
+ warning
+
+---
+ runtime/src/pipeline/Pipeline.cpp |   2 +
+ runtime/tools/OfflineBake.cpp     |  31 ++++++++-
+ runtime/tools/OfflineMenu.cpp     |   6 ++
+ runtime/tools/OfflineSetup.h      |   1 +
+ scan/src/LoadOrder.cpp            | 102 ++++++++++++++++++++++++++----
+ scan/src/LoadOrder.h              |  34 +++++++++-
+ scan/src/PluginReader.cpp         |  22 +++++++
+ scan/src/PluginReader.h           |   4 ++
+ scan/src/ReportJson.cpp           |   2 +-
+ scan/src/Scan.cpp                 |  41 ++++++++++--
+ scan/src/Scan.h                   |   1 +
+ scan/src/ScanCache.cpp            |   3 +-
+ scan/src/ScanCache.h              |   2 +-
+ scan/src/World.h                  |   1 +
+ scan/tests/ScanSelfTest.cpp       |  27 +++++++-
+ 15 files changed, 251 insertions(+), 28 deletions(-)
+
+diff --git a/runtime/src/pipeline/Pipeline.cpp b/runtime/src/pipeline/Pipeline.cpp
+index 8966df5..9abe35d 100644
+--- a/runtime/src/pipeline/Pipeline.cpp
++++ b/runtime/src/pipeline/Pipeline.cpp
+@@ -1296,6 +1296,8 @@ struct PipelineRun {
+             return false;
+         }
+         for (const auto& warning : warnings) Note(LogLevel::Info, "load order: {}", warning);
++        // Over-limit patch: say it loudly, then go on.
++        if (const auto overLimit = scan::OverLimitWarning(scan::CountLoadOrder(plugins)); !overLimit.empty()) Note(LogLevel::Warn, "load order: {}", overLimit);
+         return true;
+     }
+ 
+diff --git a/runtime/tools/OfflineBake.cpp b/runtime/tools/OfflineBake.cpp
+index b7d78d8..b655e1d 100644
+--- a/runtime/tools/OfflineBake.cpp
++++ b/runtime/tools/OfflineBake.cpp
+@@ -158,6 +158,19 @@ Setup Prepare(const Args& args) {
+     o.previsMenuThreads = args.threads > 0 ? args.threads : s.previsMenuThreads;
+     o.testKeepWorkerPriority = true;
+     out.tileThreads = o.previsMenuThreads > 0 ? o.previsMenuThreads : std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1);
++    // Over-limit patch: an order over 254 full (or 4096 light) plugins is baked anyway, but never silently.
++    {
++        scan::PluginsTxtRequest request;
++        request.pluginsTxt = o.pluginsTxt;
++        request.dataFolder = data;
++        request.cccFile = o.cccFile;
++        std::vector<scan::PluginEntry> plugins;
++        std::vector<std::string> ignored;
++        if (scan::BuildLoadOrder(request, plugins, ignored, nullptr)) {
++            out.overLimit = scan::OverLimitWarning(scan::CountLoadOrder(plugins));
++            if (!out.overLimit.empty()) out.notes.push_back("WARNING: " + out.overLimit);
++        }
++    }
+     out.options = std::move(o);
+     out.ok = true;
+     return out;
+@@ -226,7 +239,7 @@ public:
+ 
+ int Usage() {
+     std::fputs("usage: RuntimeBakerOffline [--data <Data folder>] [--game og|ng|ae|vr] [--ini <file>] [--plugins <plugins.txt>] [--ccc <Fallout4.ccc>] "
+-               "[--cache <folder>] [--threads N] [--survey] [--menu]\n",
++               "[--cache <folder>] [--threads N] [--survey] [--menu] [--no-limit-prompt]\n",
+                stderr);
+     return 2;
+ }
+@@ -241,7 +254,7 @@ bool OwnConsole() {
+ 
+ int wmain(int argc, wchar_t** argv) {
+     offline::Args args;
+-    bool survey = false, menu = false;
++    bool survey = false, menu = false, noLimitPrompt = false;
+     for (int i = 1; i < argc; ++i) {
+         const std::wstring_view a = argv[i];
+         const bool more = i + 1 < argc;
+@@ -254,6 +267,7 @@ int wmain(int argc, wchar_t** argv) {
+         else if (a == L"--threads" && more) args.threads = static_cast<int>(std::wcstol(argv[++i], nullptr, 10));
+         else if (a == L"--survey") survey = true;
+         else if (a == L"--menu") menu = true;
++        else if (a == L"--no-limit-prompt") noLimitPrompt = true;
+         else return Usage();
+     }
+     if (!args.game.empty() && !pipeline::RuntimeWord(args.game)) {
+@@ -274,6 +288,19 @@ int wmain(int argc, wchar_t** argv) {
+         if (setup.nothingToDo) return 0;
+         return setup.dataMissing ? Usage() : (setup.data.empty() ? 2 : 1);
+     }
++    if (!setup.overLimit.empty() && !survey) {
++        // Over-limit patch: the console bake asks before it goes on, unless --no-limit-prompt (for scripts) is given.
++        std::printf("\n*** %s ***\n\n", setup.overLimit.c_str());
++        if (!noLimitPrompt) {
++            std::printf("Bake this over-limit load order anyway? [y/N] ");
++            std::fflush(stdout);
++            const int c = std::getchar();
++            if (c != 'y' && c != 'Y') {
++                std::printf("not baked\n");
++                return 1;
++            }
++        }
++    }
+     pipeline::Options& o = setup.options;
+     const Settings& s = setup.settings;
+     o.surveyOnly = survey;
+diff --git a/runtime/tools/OfflineMenu.cpp b/runtime/tools/OfflineMenu.cpp
+index 0c24b94..f8006f4 100644
+--- a/runtime/tools/OfflineMenu.cpp
++++ b/runtime/tools/OfflineMenu.cpp
+@@ -698,6 +698,12 @@ LRESULT CALLBACK WndProc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
+                 app.state = State::Stopping;
+                 UpdateButtons(app);
+             } else if (app.state == State::Ready) {
++                // Over-limit patch: a load order Fallout 4 cannot load as it is is baked only once the user says so.
++                if (!app.setup.overLimit.empty() &&
++                    MessageBoxW(wnd, (WideOf(app.setup.overLimit) + L"\n\nBake this over-limit load order anyway?").c_str(), L"Offline Baker - over the plugin limit",
++                                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
++                    return 0;
++                }
+                 StartRun(app, false);
+             }
+             return 0;
+diff --git a/runtime/tools/OfflineSetup.h b/runtime/tools/OfflineSetup.h
+index 93b017f..b5d69ec 100644
+--- a/runtime/tools/OfflineSetup.h
++++ b/runtime/tools/OfflineSetup.h
+@@ -25,6 +25,7 @@ struct Setup {
+     bool nothingToDo{false};  // bEnabled=0 or bPipeline=0
+     std::string error;
+     std::vector<std::string> notes;  // settings warnings and the menu file's overrides, for the console
++    std::string overLimit;           // over-limit patch: set when the load order holds more plugins than Fallout 4 can load
+     std::filesystem::path data, ini, menuFile;
+     pipeline::GameSetup game;
+     Settings settings;
+diff --git a/scan/src/LoadOrder.cpp b/scan/src/LoadOrder.cpp
+index 7382801..e52ec50 100644
+--- a/scan/src/LoadOrder.cpp
++++ b/scan/src/LoadOrder.cpp
+@@ -165,31 +165,107 @@ bool BuildLoadOrder(const PluginsTxtRequest& request, std::vector<PluginEntry>&
+     return false;
+ }
+ 
+-bool FormMap::Assign(const std::vector<bool>& lightFlags, std::string* error) {
+-    slots_.assign(lightFlags.size(), FormSlot{});
++LoadOrderCount CountLoadOrder(const std::vector<PluginEntry>& plugins) noexcept {
++    LoadOrderCount count;
++    for (const auto& p : plugins) {
++        PluginHeader h;
++        if (!ReadPluginHeader(p.path, h, nullptr)) continue;
++        ++(h.light ? count.light : count.full);
++    }
++    return count;
++}
++
++std::string OverLimitWarning(const LoadOrderCount& count) {
++    if (!count.OverLimit()) return {};
++    std::string what;
++    if (count.full > kEngineFullLimit) what = std::format("{} full plugins (the engine loads at most {})", count.full, kEngineFullLimit);
++    if (count.light > kEngineLightLimit) {
++        if (!what.empty()) what += " and ";
++        what += std::format("{} light plugins (the engine loads at most {})", count.light, kEngineLightLimit);
++    }
++    return std::format("OVER THE FALLOUT 4 PLUGIN LIMIT: the load order holds {}. Fallout 4 cannot load this order as it is; the "
++                       "scan and the bake go on anyway (over-limit patch), but the plugins over the limit get no load order slot. "
++                       "Use this only on an order that a load order multiplexer brings back under the limit before the game runs, "
++                       "and bake again if the final order differs.",
++                       what);
++}
++
++bool FormMap::Assign(const std::vector<bool>& lightFlags, std::string* error, const std::vector<bool>* worldData,
++                     std::vector<std::string>* warnings, const std::vector<std::string>* names) {
++    (void)error;
++    const std::size_t n = lightFlags.size();
++    slots_.assign(n, FormSlot{});
++    overLimit_ = 0;
+     std::fill(std::begin(fullFiles_), std::end(fullFiles_), -1);
+     std::fill(lightFiles_.begin(), lightFiles_.end(), -1);
++
++    // Which files go over the limit. Light plugins: the ones after the 4096th, as the engine has no slot for them. Full plugins:
++    // as many as there are too many, plugins without world data first (they cannot change previs or precombines), latest first.
++    std::vector<bool> over(n, false);
++    std::size_t fullCount = 0;
++    for (std::size_t i = 0; i < n; ++i) fullCount += lightFlags[i] ? 0 : 1;
++    if (fullCount > kEngineFullLimit) {
++        std::size_t excess = fullCount - kEngineFullLimit;
++        const auto pass = [&](bool takeWorld) {
++            for (std::size_t i = n; i-- > 0 && excess > 0;) {
++                if (lightFlags[i] || over[i]) continue;
++                // No flags: every plugin counts as holding world data, so the one pass takes the latest.
++                const bool world = !worldData || (i < worldData->size() && (*worldData)[i]);
++                if (world != takeWorld) continue;
++                over[i] = true;
++                --excess;
++            }
++        };
++        if (worldData) pass(false);
++        pass(true);
++    }
++
+     u32 full = 0, light = 0;
+-    for (std::size_t i = 0; i < lightFlags.size(); ++i) {
++    std::vector<std::size_t> overFull, overLight, overWorld;
++    for (std::size_t i = 0; i < n; ++i) {
+         FormSlot& s = slots_[i];
+-        if (lightFlags[i]) {
+-            if (light >= 4096) {
+-                if (error) *error = "more than 4096 light plugins";
+-                return false;
+-            }
+-            s.light = true;
++        s.light = lightFlags[i];
++        if (s.light && light >= kEngineLightLimit) over[i] = true;
++        if (over[i]) {
++            s.overLimit = true;
++            s.top = 0xFF;
++            ++overLimit_;
++            (s.light ? overLight : overFull).push_back(i);
++            if (worldData && i < worldData->size() && (*worldData)[i]) overWorld.push_back(i);
++            continue;
++        }
++        if (s.light) {
+             s.top = 0xFE;
+             s.lightSlot = light;
+             lightFiles_[light++] = static_cast<int>(i);
+         } else {
+-            if (full >= 0xFE) {
+-                if (error) *error = "more than 254 full plugins";
+-                return false;
+-            }
+             s.top = full;
+             fullFiles_[full++] = static_cast<int>(i);
+         }
+     }
++
++    if (warnings && overLimit_) {
++        const auto nameOf = [&](std::size_t i) { return names && i < names->size() ? (*names)[i] : std::format("plugin #{}", i); };
++        const auto list = [&](const std::vector<std::size_t>& files) {
++            std::string text;
++            for (const std::size_t i : files) text += (text.empty() ? "" : ", ") + nameOf(i);
++            return text;
++        };
++        if (!overFull.empty()) {
++            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: {} full plugins, {} more than Fallout 4's {}. These get no slot (their new "
++                                            "forms are kept apart in FF; their overrides of other plugins still count): {}",
++                                            fullCount, overFull.size(), kEngineFullLimit, list(overFull)));
++        }
++        if (!overLight.empty()) {
++            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: more than {} light plugins. These get no slot: {}", kEngineLightLimit, list(overLight)));
++        }
++        if (!overWorld.empty()) {
++            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: these over-limit plugins hold cells or worldspaces, so cells they add are not "
++                                            "planned and references they add may clash with each other; keep them under the limit or "
++                                            "ESL-flag them if you can: {}",
++                                            list(overWorld)));
++        }
++    }
+     return true;
+ }
+ 
+diff --git a/scan/src/LoadOrder.h b/scan/src/LoadOrder.h
+index 98e4597..ff4c875 100644
+--- a/scan/src/LoadOrder.h
++++ b/scan/src/LoadOrder.h
+@@ -40,22 +40,49 @@ bool BuildLoadOrder(const PluginsTxtRequest& request, std::vector<PluginEntry>&
+ // plugins.txt text -> active names, in file order. UTF-8 (with or without a BOM), else the ANSI code page.
+ std::vector<std::string> ParsePluginsTxt(std::string_view text);
+ 
++// What the engine itself can load: full plugins take 00..FD, light plugins the 4096 slots of FE.
++inline constexpr std::size_t kEngineFullLimit = 0xFE;   // 254
++inline constexpr std::size_t kEngineLightLimit = 0x1000; // 4096
++
+ // Load-order slots. Full plugins take index 00..FD in order; light plugins share FE with a 12 bit slot, so a light form is
+ // FE sss iii and only the low 12 bits of its local id count.
++//
++// Over-limit patch: an order with more than 254 full (or 4096 light) plugins is no longer refused. The plugins that do not fit
++// are "over the limit": they get no slot of their own, and the forms they add are composed into FF (the id space the engine keeps
++// for forms made at runtime, which no plugin uses), so they never collide with a real plugin's forms. What they change in other
++// plugins' records (overrides) is still composed into the owner's slot and so still counts. Every over-limit plugin is named in
++// a warning. This is for an order that a tool such as a load order multiplexer folds back under the limit before the game runs.
+ struct FormSlot {
+-    u32 top = 0;        // the high byte for a full plugin, 0xFE for a light one
++    u32 top = 0;        // the high byte for a full plugin, 0xFE for a light one, 0xFF over the limit
+     u32 lightSlot = 0;
+     bool light = false;
++    bool overLimit = false;
+     u32 Compose(u32 local) const noexcept {
++        if (overLimit) return 0xFF000000u | (local & 0xFFFFFFu);
+         return light ? (0xFE000000u | (lightSlot << 12) | (local & 0xFFFu)) : ((top << 24) | (local & 0xFFFFFFu));
+     }
+ };
+ 
++// How many full and light plugins an order holds, and the warning text when it holds more than the engine can load (empty when
++// it fits). Reads each plugin's header; one that cannot be read is not counted.
++struct LoadOrderCount {
++    std::size_t full = 0, light = 0;
++    bool OverLimit() const noexcept { return full > kEngineFullLimit || light > kEngineLightLimit; }
++};
++LoadOrderCount CountLoadOrder(const std::vector<PluginEntry>& plugins) noexcept;
++std::string OverLimitWarning(const LoadOrderCount& count);
++
+ class FormMap {
+ public:
+-    // False when the order does not fit the id space (more than 254 full or 4096 light plugins).
+-    bool Assign(const std::vector<bool>& lightFlags, std::string* error);
++    // Slots for the order. An order with more than 254 full or 4096 light plugins is accepted: the plugins that do not fit are
++    // put over the limit (see FormSlot) and named in `warnings`. `worldData` (optional, one flag per file) marks the plugins
++    // that hold cells or worldspaces: when full plugins must go over the limit, those without world data go first, latest in
++    // the order first, so the plugins that decide previs and precombines keep real slots. Without it, the latest full plugins
++    // go. Never fails today; `error` is kept for callers of the old signature.
++    bool Assign(const std::vector<bool>& lightFlags, std::string* error, const std::vector<bool>* worldData = nullptr,
++                std::vector<std::string>* warnings = nullptr, const std::vector<std::string>* names = nullptr);
+     const FormSlot& Slot(std::size_t file) const noexcept { return slots_[file]; }
++    std::size_t OverLimitCount() const noexcept { return overLimit_; }
+     // The file an engine id belongs to, or -1.
+     int FileOf(u32 id) const noexcept {
+         const u32 top = id >> 24;
+@@ -71,6 +98,7 @@ public:
+ 
+ private:
+     std::vector<FormSlot> slots_;
++    std::size_t overLimit_ = 0;
+     int fullFiles_[256];
+     std::vector<int> lightFiles_ = std::vector<int>(4096, -1);
+ };
+diff --git a/scan/src/PluginReader.cpp b/scan/src/PluginReader.cpp
+index bfb29fc..e2af3c2 100644
+--- a/scan/src/PluginReader.cpp
++++ b/scan/src/PluginReader.cpp
+@@ -935,6 +935,28 @@ bool ReadPluginHeader(const fs::path& path, PluginHeader& out, std::string* erro
+     return false;
+ }
+ 
++bool PluginHasWorldData(const fs::path& path) noexcept {
++    try {
++        Stream s;
++        if (!s.Open(path, nullptr, 16u * 1024u)) return false;
++        PluginHeader h;
++        u64 at = 0;
++        if (!ReadHeaderFrom(s, path, h, at, nullptr)) return false;
++        while (at + 24 <= s.Size()) {
++            const u8* p = s.Need(24);
++            if (!p || Rd32(p) != FourCC("GRUP")) return false;
++            const u32 size = Rd32(p + 4), label = Rd32(p + 8);
++            if (label == FourCC("CELL") || label == FourCC("WRLD")) return true;
++            if (size < 24 || at + size > s.Size()) return false;
++            s.Consume(24);
++            if (!s.Skip(size - 24)) return false;
++            at += size;
++        }
++    } catch (...) {
++    }
++    return false;
++}
++
+ std::optional<PluginIdentity> ReadPluginIdentity(const fs::path& path, std::string_view name) noexcept {
+     try {
+         HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+diff --git a/scan/src/PluginReader.h b/scan/src/PluginReader.h
+index 4bcaaa4..b610069 100644
+--- a/scan/src/PluginReader.h
++++ b/scan/src/PluginReader.h
+@@ -19,6 +19,10 @@ namespace fobj::scan {
+ // The plugin's TES4 record only. False (with a reason) when the file is missing or not a plugin.
+ bool ReadPluginHeader(const std::filesystem::path& path, PluginHeader& out, std::string* error) noexcept;
+ 
++// True when the plugin has a top-level CELL or WRLD group: it can add or change cells, so it can change previs and precombines.
++// Walks the top-level group headers only (seeks over their contents). False when the file cannot be read.
++bool PluginHasWorldData(const std::filesystem::path& path) noexcept;
++
+ // Size, modification time and the CRC of the first and last 64 KiB. Nothing when the file cannot be read.
+ std::optional<PluginIdentity> ReadPluginIdentity(const std::filesystem::path& path, std::string_view name) noexcept;
+ 
+diff --git a/scan/src/ReportJson.cpp b/scan/src/ReportJson.cpp
+index 942a865..35690eb 100644
+--- a/scan/src/ReportJson.cpp
++++ b/scan/src/ReportJson.cpp
+@@ -176,7 +176,7 @@ std::string SummaryJson(const ScanResult& res, double peakWorkingSetMb, double p
+         const FormSlot& slot = forms.Slot(i);
+         j += (i ? ",\n  " : "\n  ");
+         j += std::format("{{\"name\":{},\"size\":{},\"mtime\":{},\"crc\":\"{:08X}\",\"master\":{},\"light\":{},\"slot\":\"{}\"}}", JsonText(p.name), p.size, p.mtime, p.sampleCrc, p.master, p.light,
+-                         slot.light ? std::format("FE{:03X}", slot.lightSlot) : std::format("{:02X}", slot.top));
++                         slot.overLimit ? std::string("over-limit") : slot.light ? std::format("FE{:03X}", slot.lightSlot) : std::format("{:02X}", slot.top));
+     }
+     j += "\n ]\n}\n";
+     return j;
+diff --git a/scan/src/Scan.cpp b/scan/src/Scan.cpp
+index c678869..8a25d6e 100644
+--- a/scan/src/Scan.cpp
++++ b/scan/src/Scan.cpp
+@@ -72,6 +72,7 @@ void FillPlugins(const World& world, ScanResult& res) {
+         p.master = f.header.master;
+         p.light = f.header.light;
+         p.vanilla = f.vanilla;
++        p.worldData = f.worldData;
+         p.formVersion = f.header.formVersion;
+         p.hedrVersion = f.header.hedrVersion;
+         res.plugins.push_back(std::move(p));
+@@ -89,7 +90,8 @@ std::unique_ptr<World> LoadResolved(const ScanRequest& request, const Resolved&
+     // Headers first: flags give the slots, the record counts bound the reference table (reserved once, so the biggest
+     // table is never copied).
+     world->files.resize(n);
+-    std::vector<bool> lightFlags(n);
++    std::vector<bool> lightFlags(n), worldData(n);
++    std::vector<std::string> names(n);
+     std::uint64_t recordEstimate = 0;
+     for (std::size_t i = 0; i < n; ++i) {
+         WorldFile& f = world->files[i];
+@@ -104,10 +106,32 @@ std::unique_ptr<World> LoadResolved(const ScanRequest& request, const Resolved&
+             return nullptr;
+         }
+         lightFlags[i] = f.header.light;
++        names[i] = f.name;
+         // The header's count is not believed further than the file: a record or a group takes at least its 24-byte header.
+         if (f.header.numRecords > 0) recordEstimate += std::min<std::uint64_t>(static_cast<std::uint64_t>(f.header.numRecords), f.identity.size / 24);
+     }
+-    if (!world->forms.Assign(lightFlags, error)) return nullptr;
++    // Over-limit patch: which plugins hold cells or worldspaces only matters when the order holds too many full plugins.
++    std::size_t fullCount = 0;
++    for (std::size_t i = 0; i < n; ++i) fullCount += lightFlags[i] ? 0 : 1;
++    if (fullCount > kEngineFullLimit) {
++        for (std::size_t i = 0; i < n; ++i) worldData[i] = PluginHasWorldData(world->files[i].path);
++        // A master of a plugin with world data keeps its slot too, or that plugin's references to its forms would point nowhere.
++        // Masters come earlier in the order, so one pass from the end carries this down whole master chains.
++        for (std::size_t i = n; i-- > 0;) {
++            if (!worldData[i]) continue;
++            for (const auto& m : world->files[i].header.masters) {
++                const std::string lower = MasterKey(m);
++                for (std::size_t j = 0; j < i; ++j) {
++                    if (world->files[j].lower == lower) {
++                        worldData[j] = true;
++                        break;
++                    }
++                }
++            }
++        }
++        for (std::size_t i = 0; i < n; ++i) world->files[i].worldData = worldData[i];
++    }
++    if (!world->forms.Assign(lightFlags, error, &worldData, warnings, &names)) return nullptr;
+     for (std::size_t i = 0; i < n; ++i) {
+         WorldFile& f = world->files[i];
+         for (const auto& m : f.header.masters) {
+@@ -195,11 +219,15 @@ std::vector<std::string> ScanResult::FileNames() const {
+ 
+ FormMap ScanResult::Forms() const {
+     FormMap forms;
+-    std::vector<bool> flags;
++    std::vector<bool> flags, worldData;
+     flags.reserve(plugins.size());
+-    for (const auto& p : plugins) flags.push_back(p.light);
++    worldData.reserve(plugins.size());
++    for (const auto& p : plugins) {
++        flags.push_back(p.light);
++        worldData.push_back(p.worldData);
++    }
+     std::string ignored;
+-    forms.Assign(flags, &ignored);
++    forms.Assign(flags, &ignored, &worldData);
+     return forms;
+ }
+ 
+@@ -229,6 +257,9 @@ std::vector<PluginEntry> ResolvableOrder(const std::vector<PluginEntry>& plugins
+             present.push_back(Lower(p.name));
+             out.push_back(p);
+         }
++        // Over-limit patch: an order the engine could not load is scanned anyway, with a warning that says so.
++        const std::string overLimit = OverLimitWarning(CountLoadOrder(out));
++        if (!overLimit.empty()) warnings.insert(warnings.begin(), overLimit);
+     } catch (const std::exception& e) {
+         if (error) *error = e.what();
+     } catch (...) {
+diff --git a/scan/src/Scan.h b/scan/src/Scan.h
+index 81b633f..17320b7 100644
+--- a/scan/src/Scan.h
++++ b/scan/src/Scan.h
+@@ -57,6 +57,7 @@ struct ScanPlugin {
+     std::int64_t mtime = 0;
+     u32 sampleCrc = 0;
+     bool master = false, light = false, vanilla = false;
++    bool worldData = false;  // has CELL or WRLD groups, or is a master of one that has: kept under the plugin limit first (over-limit patch)
+     u32 formVersion = 0;
+     float hedrVersion = 0.0f;
+     u32 badRecords = 0;
+diff --git a/scan/src/ScanCache.cpp b/scan/src/ScanCache.cpp
+index 0fcf046..906cf98 100644
+--- a/scan/src/ScanCache.cpp
++++ b/scan/src/ScanCache.cpp
+@@ -509,7 +509,7 @@ bool SaveResult(const fs::path& file, const ScanResult& res, std::string* error)
+             PutU64(f, p.size);
+             PutU64(f, static_cast<u64>(p.mtime));
+             PutU32(f, p.sampleCrc);
+-            PutU32(f, (p.master ? 1u : 0u) | (p.light ? 2u : 0u) | (p.vanilla ? 4u : 0u));
++            PutU32(f, (p.master ? 1u : 0u) | (p.light ? 2u : 0u) | (p.vanilla ? 4u : 0u) | (p.worldData ? 8u : 0u));
+             PutU32(f, p.formVersion);
+             f.Write(&p.hedrVersion, 4);
+             PutU32(f, p.badRecords);
+@@ -561,6 +561,7 @@ bool LoadResult(const fs::path& file, const std::string& key, ScanResult& res, s
+             p.mtime = static_cast<std::int64_t>(mtime);
+             p.master = bits & 1;
+             p.light = bits & 2;
++            p.worldData = bits & 8;
+             p.vanilla = bits & 4;
+         }
+         // A cell report is over 200 bytes in the file: a count the remaining bytes cannot hold sizes nothing.
+diff --git a/scan/src/ScanCache.h b/scan/src/ScanCache.h
+index 7b10339..f4998a6 100644
+--- a/scan/src/ScanCache.h
++++ b/scan/src/ScanCache.h
+@@ -22,7 +22,7 @@ namespace fobj::scan {
+ // again with the same placements no longer makes the builds that use it stale.
+ inline constexpr u32 kExtractSchema = 5;
+ // Bump when the classification rules or the result layout change. 2: a ref's XMSP and an edited MSWP record make a build stale.
+-inline constexpr u32 kResultSchema = 2;
++inline constexpr u32 kResultSchema = 3;  // 3: ScanPlugin::worldData (over-limit patch)
+ // A rule change that leaves both layouts alone: kRuleVersion in Scan.h, which is part of the extract name and the result key.
+ 
+ std::filesystem::path ExtractPath(const std::filesystem::path& folder, const PluginIdentity& id);
+diff --git a/scan/src/World.h b/scan/src/World.h
+index b48823d..5cebc57 100644
+--- a/scan/src/World.h
++++ b/scan/src/World.h
+@@ -62,6 +62,7 @@ struct WorldFile {
+     PluginIdentity identity;
+     std::vector<int> masterFiles;  // list index of each master (-1 when missing or later in the order)
+     bool vanilla = false;
++    bool worldData = false;  // has CELL or WRLD groups, or is a master of a plugin that has; only read over the plugin limit
+ };
+ 
+ class World {
+diff --git a/scan/tests/ScanSelfTest.cpp b/scan/tests/ScanSelfTest.cpp
+index 4d873f2..6686772 100644
+--- a/scan/tests/ScanSelfTest.cpp
++++ b/scan/tests/ScanSelfTest.cpp
+@@ -452,8 +452,31 @@ void TestLoadOrder() {
+     CheckEq(forms.FileOf(0x01123456), 2, "file of a full form");
+     CheckEq(forms.FileOf(0x55000001), -1, "unknown top byte");
+     CheckEq(forms.Positional(0xFE001ABC), 0x03000ABCu, "positional id of a light form");
+-    FormMap tooMany;
+-    Check(!tooMany.Assign(std::vector<bool>(255, false), &error), "more full plugins than the id space holds");
++    // Over-limit patch: more full plugins than the engine loads are accepted with a warning; those over the limit get FF.
++    {
++        FormMap tooMany;
++        std::vector<std::string> limitWarnings;
++        Check(tooMany.Assign(std::vector<bool>(256, false), &error, nullptr, &limitWarnings), "an over-limit order is accepted");
++        CheckEq(tooMany.OverLimitCount(), std::size_t{2}, "two full plugins over the limit");
++        Check(!limitWarnings.empty(), "an over-limit order is warned about");
++        Check(!tooMany.Slot(253).overLimit && tooMany.Slot(253).top == 0xFD, "the 254th full plugin keeps FD");
++        Check(tooMany.Slot(254).overLimit && tooMany.Slot(255).overLimit, "the latest full plugins go over the limit");
++        CheckEq(tooMany.Slot(255).Compose(0x00000801), 0xFF000801u, "an over-limit plugin's own forms land in FF");
++        CheckEq(tooMany.FileOf(0xFF000801), -1, "FF belongs to no plugin");
++
++        // With world data flags, plugins without cells or worldspaces go over the limit first, wherever they are.
++        std::vector<bool> world(256, true);
++        world[10] = world[20] = false;
++        FormMap preferred;
++        Check(preferred.Assign(std::vector<bool>(256, false), &error, &world), "an over-limit order with world flags");
++        Check(preferred.Slot(10).overLimit && preferred.Slot(20).overLimit, "plugins without world data go first");
++        Check(!preferred.Slot(255).overLimit && preferred.Slot(255).top == 0xFD, "the last world plugin keeps a slot");
++        CheckEq(preferred.Slot(11).top, 10u, "later plugins move up past an over-limit one");
++
++        FormMap fits;
++        std::vector<std::string> none;
++        Check(fits.Assign(std::vector<bool>(254, false), &error, nullptr, &none) && none.empty() && fits.OverLimitCount() == 0, "254 full plugins fit");
++    }
+ 
+     // Masters mapped through the plugin's own list; light masters land in FE; a plugin with a missing master is dropped
+     // with its dependents.
+-- 
+2.43.0
+
