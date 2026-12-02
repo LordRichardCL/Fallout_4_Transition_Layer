@@ -1,32 +1,45 @@
-From 84eeb667093ba61f948036f7f5c7c5ebca7ae7a5 Mon Sep 17 00:00:00 2001
+From 2e0b58914c6a1771e5c85c490aead821e0c17545 Mon Sep 17 00:00:00 2001
 From: Over-limit patch <noreply@example.invalid>
 Date: Wed, 2 Dec 2026 09:50:54 +0000
-Subject: [PATCH] Allow load orders over 254 full / 4096 light plugins, with a
- warning
+Subject: [PATCH] Bake load orders over 254 full / 4096 light plugins, with
+ virtual ids and a form map
 
 ---
- runtime/src/pipeline/Pipeline.cpp |   2 +
- runtime/tools/OfflineBake.cpp     |  31 ++++++++-
+ runtime/src/pipeline/Pipeline.cpp |   5 +-
+ runtime/tools/OfflineBake.cpp     |  31 ++++++-
  runtime/tools/OfflineMenu.cpp     |   6 ++
  runtime/tools/OfflineSetup.h      |   1 +
- scan/src/LoadOrder.cpp            | 102 ++++++++++++++++++++++++++----
- scan/src/LoadOrder.h              |  34 +++++++++-
- scan/src/PluginReader.cpp         |  22 +++++++
- scan/src/PluginReader.h           |   4 ++
+ scan/src/Classify.cpp             |   2 +-
+ scan/src/LoadOrder.cpp            | 144 +++++++++++++++++++++++++++---
+ scan/src/LoadOrder.h              |  72 ++++++++++++++-
+ scan/src/PluginReader.cpp         |  22 +++++
+ scan/src/PluginReader.h           |   4 +
  scan/src/ReportJson.cpp           |   2 +-
- scan/src/Scan.cpp                 |  41 ++++++++++--
+ scan/src/Scan.cpp                 |  57 ++++++++++--
  scan/src/Scan.h                   |   1 +
  scan/src/ScanCache.cpp            |   3 +-
  scan/src/ScanCache.h              |   2 +-
- scan/src/World.h                  |   1 +
- scan/tests/ScanSelfTest.cpp       |  27 +++++++-
- 15 files changed, 251 insertions(+), 28 deletions(-)
+ scan/src/World.cpp                |   8 +-
+ scan/src/World.h                  |   2 +
+ scan/tests/ScanSelfTest.cpp       |  36 +++++++-
+ 17 files changed, 362 insertions(+), 36 deletions(-)
 
 diff --git a/runtime/src/pipeline/Pipeline.cpp b/runtime/src/pipeline/Pipeline.cpp
-index 8966df5..9abe35d 100644
+index 8966df5..ed70a0a 100644
 --- a/runtime/src/pipeline/Pipeline.cpp
 +++ b/runtime/src/pipeline/Pipeline.cpp
-@@ -1296,6 +1296,8 @@ struct PipelineRun {
+@@ -159,9 +159,8 @@ void AppendForm(std::string& out, const scan::World& w, std::uint32_t id) {
+         out += std::format("?{:08x}", id);
+         return;
+     }
+-    const bool light = (id >> 24) == 0xFE;
+     out += w.files[static_cast<std::size_t>(file)].lower;
+-    out += std::format(":{:06x}", light ? id & 0xFFF : id & 0xFFFFFF);
++    out += std::format(":{:06x}", w.LocalOfForm(id));  // over-limit patch: the plugin's own id, also for a virtual FF id
+ }
+ 
+ std::uint32_t LocalCellId(std::uint32_t cell) noexcept { return (cell >> 24) == 0xFE ? cell & 0xFFF : cell & 0xFFFFFF; }
+@@ -1296,6 +1295,8 @@ struct PipelineRun {
              return false;
          }
          for (const auto& warning : warnings) Note(LogLevel::Info, "load order: {}", warning);
@@ -134,11 +147,24 @@ index 93b017f..b5d69ec 100644
      std::filesystem::path data, ini, menuFile;
      pipeline::GameSetup game;
      Settings settings;
+diff --git a/scan/src/Classify.cpp b/scan/src/Classify.cpp
+index 74e17d0..f863506 100644
+--- a/scan/src/Classify.cpp
++++ b/scan/src/Classify.cpp
+@@ -267,7 +267,7 @@ private:
+             if (!((persistent && g == kGroupPersistent) || (temporary && g == kGroupTemporary)) || !v.base) continue;
+             if (!(v.date == 0 || v.date > s.p)) continue;
+             // InvalidatesPreCalcDataForCell: same file byte as the cell, and in the cell's XCRI set.
+-            if (((v.fid ^ gc) & 0xFF000000u) != 0 || s.c5 < 0) continue;
++            if (!w_.forms.SameFileByte(v.fid, gc) || s.c5 < 0) continue;
+             const auto& refs = Set(copies, static_cast<std::size_t>(s.c5)).refs;
+             if (!std::binary_search(refs.begin(), refs.end(), v.fid)) continue;
+             if (opt_.guardian && cdx) {
 diff --git a/scan/src/LoadOrder.cpp b/scan/src/LoadOrder.cpp
-index 7382801..e52ec50 100644
+index 7382801..f38fd52 100644
 --- a/scan/src/LoadOrder.cpp
 +++ b/scan/src/LoadOrder.cpp
-@@ -165,31 +165,107 @@ bool BuildLoadOrder(const PluginsTxtRequest& request, std::vector<PluginEntry>&
+@@ -165,32 +165,150 @@ bool BuildLoadOrder(const PluginsTxtRequest& request, std::vector<PluginEntry>&
      return false;
  }
  
@@ -175,6 +201,9 @@ index 7382801..e52ec50 100644
 +    const std::size_t n = lightFlags.size();
 +    slots_.assign(n, FormSlot{});
 +    overLimit_ = 0;
++    virtualIds_.clear();
++    virtualForms_.clear();
++    virtualFull_ = false;
      std::fill(std::begin(fullFiles_), std::end(fullFiles_), -1);
      std::fill(lightFiles_.begin(), lightFiles_.end(), -1);
 +
@@ -242,28 +271,76 @@ index 7382801..e52ec50 100644
 +            return text;
 +        };
 +        if (!overFull.empty()) {
-+            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: {} full plugins, {} more than Fallout 4's {}. These get no slot (their new "
-+                                            "forms are kept apart in FF; their overrides of other plugins still count): {}",
++            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: {} full plugins, {} more than Fallout 4's {}. These are scanned and baked with "
++                                            "virtual FF ids (see overlimit-formmap.tsv in the scan cache folder to remap them): {}",
 +                                            fullCount, overFull.size(), kEngineFullLimit, list(overFull)));
 +        }
 +        if (!overLight.empty()) {
-+            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: more than {} light plugins. These get no slot: {}", kEngineLightLimit, list(overLight)));
++            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: more than {} light plugins. These are baked with virtual FF ids: {}", kEngineLightLimit,
++                                            list(overLight)));
 +        }
 +        if (!overWorld.empty()) {
-+            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: these over-limit plugins hold cells or worldspaces, so cells they add are not "
-+                                            "planned and references they add may clash with each other; keep them under the limit or "
-+                                            "ESL-flag them if you can: {}",
++            warnings->push_back(std::format("OVER THE PLUGIN LIMIT: these over-limit plugins hold cells or worldspaces (or are masters of plugins "
++                                            "that do). Their previs and precombines are baked under virtual ids and only work in game once "
++                                            "remapped to a real slot: {}",
 +                                            list(overWorld)));
 +        }
 +    }
      return true;
  }
  
++u32 FormMap::Compose(std::size_t file, u32 local) {
++    const FormSlot& slot = slots_[file];
++    if (!slot.overLimit) return slot.Compose(local);
++    // The light plugin's engine would keep only 12 bits, but a virtual id has room for the whole local id: keep it all.
++    const u32 low = local & 0xFFFFFFu;
++    const u64 key = (static_cast<u64>(file) << 32) | low;
++    if (const auto it = virtualIds_.find(key); it != virtualIds_.end()) return it->second;
++    if (virtualForms_.size() >= 0xFFFFFEu) {
++        virtualFull_ = true;
++        return 0;
++    }
++    virtualForms_.push_back({static_cast<int>(file), low});
++    const u32 id = 0xFF000000u | static_cast<u32>(virtualForms_.size());
++    virtualIds_.emplace(key, id);
++    return id;
++}
++
++std::string FormMap::FormMapTable(const std::vector<std::string>& names) const {
++    const auto nameOf = [&](std::size_t i) { return i < names.size() ? names[i] : std::format("plugin #{}", i); };
++    std::string t;
++    t += "# RuntimeBaker over-limit form map. Every engine id in this bake (cells, references, bases; the low 24 bits in\n";
++    t += "# precombined and previs file names) is either a real slot below, or a virtual FF id listed further down.\n";
++    t += "# [plugins] position<TAB>slot<TAB>plugin   slot: 00..FD full, FEsss light, FF over the limit (virtual ids)\n";
++    t += "[plugins]\n";
++    for (std::size_t i = 0; i < slots_.size(); ++i) {
++        const FormSlot& s = slots_[i];
++        const std::string slot = s.overLimit ? std::string("FF") : s.light ? std::format("FE{:03X}", s.lightSlot) : std::format("{:02X}", s.top);
++        t += std::format("{}\t{}\t{}\n", i, slot, nameOf(i));
++    }
++    t += "# [virtual] virtual id<TAB>plugin<TAB>local id in that plugin (no master index byte)\n";
++    t += "[virtual]\n";
++    for (std::size_t i = 0; i < virtualForms_.size(); ++i) {
++        const VirtualForm& v = virtualForms_[i];
++        t += std::format("{:08X}\t{}\t{:06X}\n", 0xFF000000u | static_cast<u32>(i + 1), nameOf(static_cast<std::size_t>(v.file)), v.local);
++    }
++    return t;
++}
++
+ }  // namespace fobj::scan
 diff --git a/scan/src/LoadOrder.h b/scan/src/LoadOrder.h
-index 98e4597..ff4c875 100644
+index 98e4597..4d3107c 100644
 --- a/scan/src/LoadOrder.h
 +++ b/scan/src/LoadOrder.h
-@@ -40,22 +40,49 @@ bool BuildLoadOrder(const PluginsTxtRequest& request, std::vector<PluginEntry>&
+@@ -6,6 +6,7 @@
+ #include <filesystem>
+ #include <string>
+ #include <string_view>
++#include <unordered_map>
+ #include <vector>
+ 
+ namespace fobj::scan {
+@@ -40,37 +41,100 @@ bool BuildLoadOrder(const PluginsTxtRequest& request, std::vector<PluginEntry>&
  // plugins.txt text -> active names, in file order. UTF-8 (with or without a BOM), else the ANSI code page.
  std::vector<std::string> ParsePluginsTxt(std::string_view text);
  
@@ -274,19 +351,21 @@ index 98e4597..ff4c875 100644
  // Load-order slots. Full plugins take index 00..FD in order; light plugins share FE with a 12 bit slot, so a light form is
  // FE sss iii and only the low 12 bits of its local id count.
 +//
-+// Over-limit patch: an order with more than 254 full (or 4096 light) plugins is no longer refused. The plugins that do not fit
-+// are "over the limit": they get no slot of their own, and the forms they add are composed into FF (the id space the engine keeps
-+// for forms made at runtime, which no plugin uses), so they never collide with a real plugin's forms. What they change in other
-+// plugins' records (overrides) is still composed into the owner's slot and so still counts. Every over-limit plugin is named in
-+// a warning. This is for an order that a tool such as a load order multiplexer folds back under the limit before the game runs.
++// Over-limit patch: an order with more than 254 full (or 4096 light) plugins is no longer refused, and every plugin in it is
++// scanned and baked. The plugins that do not fit the engine's slots are "over the limit": each form they add gets a virtual id
++// of its own in FF (the id space the engine keeps for forms made at runtime, which no plugin uses), handed out in load order,
++// one per (plugin, local id), so no two forms ever share an id. FormMap keeps the way back (FileOf, LocalOf), and
++// FormMapTable() writes it out for a tool that remaps the bake, such as a load order multiplexer folding the order back under
++// the limit. What over-limit plugins change in other plugins' records (overrides) keeps the owner's id, as always.
  struct FormSlot {
 -    u32 top = 0;        // the high byte for a full plugin, 0xFE for a light one
 +    u32 top = 0;        // the high byte for a full plugin, 0xFE for a light one, 0xFF over the limit
      u32 lightSlot = 0;
      bool light = false;
 +    bool overLimit = false;
++    // A real slot's engine id. An over-limit plugin has none: use FormMap::Compose, which hands out its virtual ids.
      u32 Compose(u32 local) const noexcept {
-+        if (overLimit) return 0xFF000000u | (local & 0xFFFFFFu);
++        if (overLimit) return 0;
          return light ? (0xFE000000u | (lightSlot << 12) | (local & 0xFFFu)) : ((top << 24) | (local & 0xFFFFFFu));
      }
  };
@@ -313,14 +392,56 @@ index 98e4597..ff4c875 100644
 +                std::vector<std::string>* warnings = nullptr, const std::vector<std::string>* names = nullptr);
      const FormSlot& Slot(std::size_t file) const noexcept { return slots_[file]; }
 +    std::size_t OverLimitCount() const noexcept { return overLimit_; }
++    // The engine id of `local` (a plugin-local id already mapped to `file`, the plugin that owns the form). For an over-limit
++    // plugin this hands out the form's virtual id the first time it is asked, the same one after. 0 when FF is full.
++    u32 Compose(std::size_t file, u32 local);
      // The file an engine id belongs to, or -1.
      int FileOf(u32 id) const noexcept {
          const u32 top = id >> 24;
-@@ -71,6 +98,7 @@ public:
+         if (top == 0xFE) return lightFiles_[(id >> 12) & 0xFFF];
++        if (top == 0xFF) {
++            const u32 index = id & 0xFFFFFFu;
++            return index && index <= virtualForms_.size() ? virtualForms_[index - 1].file : -1;
++        }
+         return fullFiles_[top];
+     }
++    // The form's id inside its own plugin (the low bits the engine would give it if the plugin had a slot).
++    u32 LocalOf(u32 id) const noexcept {
++        const u32 top = id >> 24;
++        if (top == 0xFE) return id & 0xFFFu;
++        if (top == 0xFF) {
++            const u32 index = id & 0xFFFFFFu;
++            return index && index <= virtualForms_.size() ? virtualForms_[index - 1].local : id & 0xFFFFFFu;
++        }
++        return id & 0xFFFFFFu;
++    }
++    // True when two ids carry the same file byte as the engine compares it, telling apart over-limit plugins (which share FF).
++    bool SameFileByte(u32 a, u32 b) const noexcept {
++        if ((a >> 24) != (b >> 24)) return false;
++        return (a >> 24) != 0xFF || FileOf(a) == FileOf(b);
++    }
+     // The position-based id the Python census prints: (list index << 24) | low bits.
+     u32 Positional(u32 id) const noexcept {
+         const int f = id ? FileOf(id) : 0;
+         if (f < 0) return id;
+-        return (static_cast<u32>(f) << 24) | (id >> 24 == 0xFE ? id & 0xFFFu : id & 0xFFFFFFu);
++        return (static_cast<u32>(f) << 24) | LocalOf(id);
+     }
++    std::size_t VirtualCount() const noexcept { return virtualForms_.size(); }
++    bool VirtualFull() const noexcept { return virtualFull_; }
++    // The table a remapping tool reads: every plugin's slot, then every virtual id with its plugin and local id. Tab separated.
++    std::string FormMapTable(const std::vector<std::string>& names) const;
  
  private:
++    struct VirtualForm {
++        int file;
++        u32 local;
++    };
      std::vector<FormSlot> slots_;
 +    std::size_t overLimit_ = 0;
++    std::unordered_map<u64, u32> virtualIds_;  // (file << 32 | local) -> virtual id
++    std::vector<VirtualForm> virtualForms_;    // virtual id & 0xFFFFFF, minus 1 -> its form
++    bool virtualFull_ = false;
      int fullFiles_[256];
      std::vector<int> lightFiles_ = std::vector<int>(4096, -1);
  };
@@ -386,7 +507,7 @@ index 942a865..35690eb 100644
      j += "\n ]\n}\n";
      return j;
 diff --git a/scan/src/Scan.cpp b/scan/src/Scan.cpp
-index c678869..8a25d6e 100644
+index c678869..ad52051 100644
 --- a/scan/src/Scan.cpp
 +++ b/scan/src/Scan.cpp
 @@ -72,6 +72,7 @@ void FillPlugins(const World& world, ScanResult& res) {
@@ -441,7 +562,30 @@ index c678869..8a25d6e 100644
      for (std::size_t i = 0; i < n; ++i) {
          WorldFile& f = world->files[i];
          for (const auto& m : f.header.masters) {
-@@ -195,11 +219,15 @@ std::vector<std::string> ScanResult::FileNames() const {
+@@ -171,6 +195,22 @@ std::unique_ptr<World> LoadResolved(const ScanRequest& request, const Resolved&
+         world->Append(i, std::move(x), refStart);
+     }
+     if (stats) stats->readSeconds = Since(t0);
++    // Over-limit patch: the virtual ids, and the table that maps them back to plugin + local id for a remapping tool.
++    if (world->forms.VirtualFull()) {
++        if (error) *error = "over the plugin limit: the over-limit plugins add more than 16,777,214 forms, more than the FF range holds";
++        return nullptr;
++    }
++    if (!request.cacheFolder.empty()) {
++        const fs::path table = request.cacheFolder / L"overlimit-formmap.tsv";
++        std::error_code e;
++        if (world->forms.OverLimitCount() > 0) {
++            if (AtomicWriteFile(table, std::string_view(world->forms.FormMapTable(names))) && warnings) {
++                warnings->push_back(std::format("over-limit form map not written: {}", Utf8(table)));
++            }
++        } else if (fs::exists(table, e)) {
++            fs::remove(table, e);  // an order back under the limit: no stale table for a tool to read
++        }
++    }
+     const auto t1 = std::chrono::steady_clock::now();
+     world->Finish();
+     if (stats) {
+@@ -195,11 +235,15 @@ std::vector<std::string> ScanResult::FileNames() const {
  
  FormMap ScanResult::Forms() const {
      FormMap forms;
@@ -460,7 +604,7 @@ index c678869..8a25d6e 100644
      return forms;
  }
  
-@@ -229,6 +257,9 @@ std::vector<PluginEntry> ResolvableOrder(const std::vector<PluginEntry>& plugins
+@@ -229,6 +273,9 @@ std::vector<PluginEntry> ResolvableOrder(const std::vector<PluginEntry>& plugins
              present.push_back(Lower(p.name));
              out.push_back(p);
          }
@@ -516,8 +660,33 @@ index 7b10339..f4998a6 100644
  // A rule change that leaves both layouts alone: kRuleVersion in Scan.h, which is part of the extract name and the result key.
  
  std::filesystem::path ExtractPath(const std::filesystem::path& folder, const PluginIdentity& id);
+diff --git a/scan/src/World.cpp b/scan/src/World.cpp
+index 001167b..9a60333 100644
+--- a/scan/src/World.cpp
++++ b/scan/src/World.cpp
+@@ -101,16 +101,16 @@ XcriView World::Xcri(const CellRec& c) const noexcept {
+ 
+ void World::Append(std::size_t file, PluginExtract&& x, std::size_t refStart) {
+     const auto& masters = files[file].masterFiles;
+-    const FormSlot self = forms.Slot(file);
+     const u32 nm = static_cast<u32>(masters.size());
+-    const auto g = [&](u32 id) noexcept -> u32 {
++    // Over-limit patch: FormMap::Compose, so forms of over-limit plugins get their virtual ids.
++    const auto g = [&](u32 id) -> u32 {
+         if (!id) return 0;
+         const u32 hi = id >> 24;
+         if (hi < nm) {
+             const int f = masters[hi];
+-            return f < 0 ? (0xFF000000u | (id & 0xFFFFFFu)) : forms.Slot(static_cast<std::size_t>(f)).Compose(id);
++            return f < 0 ? 0u : forms.Compose(static_cast<std::size_t>(f), id);  // no master: no form (ResolvableOrder drops such plugins)
+         }
+-        return self.Compose(id);
++        return forms.Compose(file, id);
+     };
+     const u16 f16 = static_cast<u16>(file);
+     const u32 f32 = static_cast<u32>(file);
 diff --git a/scan/src/World.h b/scan/src/World.h
-index b48823d..5cebc57 100644
+index b48823d..0b8e2ab 100644
 --- a/scan/src/World.h
 +++ b/scan/src/World.h
 @@ -62,6 +62,7 @@ struct WorldFile {
@@ -528,11 +697,19 @@ index b48823d..5cebc57 100644
  };
  
  class World {
+@@ -102,6 +103,7 @@ public:
+     // ---- queries ----
+     std::string_view Str(u32 off) const noexcept { return std::string_view(strings.data() + off); }
+     int FileOfForm(u32 id) const noexcept { return forms.FileOf(id); }
++    u32 LocalOfForm(u32 id) const noexcept { return forms.LocalOf(id); }
+ 
+     // A cell id's copies in load order: indexes into `cells`.
+     std::span<const u32> CopiesOf(u32 cell) const noexcept;
 diff --git a/scan/tests/ScanSelfTest.cpp b/scan/tests/ScanSelfTest.cpp
-index 4d873f2..6686772 100644
+index 4d873f2..0c03ba3 100644
 --- a/scan/tests/ScanSelfTest.cpp
 +++ b/scan/tests/ScanSelfTest.cpp
-@@ -452,8 +452,31 @@ void TestLoadOrder() {
+@@ -452,8 +452,40 @@ void TestLoadOrder() {
      CheckEq(forms.FileOf(0x01123456), 2, "file of a full form");
      CheckEq(forms.FileOf(0x55000001), -1, "unknown top byte");
      CheckEq(forms.Positional(0xFE001ABC), 0x03000ABCu, "positional id of a light form");
@@ -547,8 +724,17 @@ index 4d873f2..6686772 100644
 +        Check(!limitWarnings.empty(), "an over-limit order is warned about");
 +        Check(!tooMany.Slot(253).overLimit && tooMany.Slot(253).top == 0xFD, "the 254th full plugin keeps FD");
 +        Check(tooMany.Slot(254).overLimit && tooMany.Slot(255).overLimit, "the latest full plugins go over the limit");
-+        CheckEq(tooMany.Slot(255).Compose(0x00000801), 0xFF000801u, "an over-limit plugin's own forms land in FF");
-+        CheckEq(tooMany.FileOf(0xFF000801), -1, "FF belongs to no plugin");
++        // Virtual ids: one per (plugin, local id), handed out in order, never shared, and mapped back.
++        const u32 a = tooMany.Compose(254, 0x00000801), b = tooMany.Compose(255, 0x00000801), again = tooMany.Compose(254, 0x05000801);
++        CheckEq(a, 0xFF000001u, "the first virtual id");
++        CheckEq(b, 0xFF000002u, "the same local id in another over-limit plugin gets its own id");
++        CheckEq(again, a, "a form asked again (any master byte) keeps its id");
++        CheckEq(tooMany.FileOf(b), 255, "a virtual id's plugin");
++        CheckEq(tooMany.LocalOf(b), 0x801u, "a virtual id's local id");
++        Check(!tooMany.SameFileByte(a, b), "two over-limit plugins do not share a file byte");
++        CheckEq(tooMany.FileOf(0xFF000099), -1, "an unused virtual id belongs to no plugin");
++        CheckEq(tooMany.Compose(3, 0x01000801), 0x03000801u, "a real slot composes as before");
++        Check(tooMany.FormMapTable({}).find("FF000002\tplugin #255\t000801") != std::string::npos, "the form map table lists virtual ids");
 +
 +        // With world data flags, plugins without cells or worldspaces go over the limit first, wherever they are.
 +        std::vector<bool> world(256, true);
